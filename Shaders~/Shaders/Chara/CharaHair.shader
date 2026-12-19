@@ -66,9 +66,12 @@ Shader "CustomRP/Chara/CharaHair"
         uniform real4 _RimLightColorShadow;
         uniform real _RimLightBlend;
         uniform real _RimLightScale;
+        uniform real _LightColorToWhite;
 
         uniform real4 _OutlineColor;
+        uniform float _Key_Engage;
         uniform real _OutlineScale;
+        uniform real _OutlineGameScale;
         CBUFFER_END
 
         real DitherClip(real ditherAlpha, real2 positionPixel)
@@ -139,7 +142,7 @@ Shader "CustomRP/Chara/CharaHair"
             real occlusion = lerp(1, multiMap, _OcclusionIntensity);
 
             // 采样ToonRamp
-            real2 toonRampUV = real2(NL01*occlusion, 0.5); 
+            real2 toonRampUV = real2(saturate(NL01 + occlusion - 1.0), _DrawObjectPassData.y);
             real3 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_LinearClamp, toonRampUV, 0.0).xyz;
 
             // 天使环
@@ -153,12 +156,14 @@ Shader "CustomRP/Chara/CharaHair"
             real3 rimLight = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, NL01*(1-occlusion)) * rimLightScale * i.color.r; //最后的强度再乘顶点色发梢灰度
 
             // 最终混合
-            real3 finalColor = (angleRing + lerp(_BaseColor.rgb, (_BaseColor.rgb * _GradationColor.rgb), i.color.g) ) * toonRamp + rimLight;
-            finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.4);  // 受灯光影响因子
+            real3 lightTint = lerp(mainLight.color, real3(1, 1, 1), _LightColorToWhite);
+            real3 finalColor = (angleRing + lerp(_BaseColor.rgb, (_BaseColor.rgb * _GradationColor.rgb), i.color.g) * toonRamp) * lightTint + rimLight;
 
             #if defined(_EMISSION)
                 finalColor += _EmissionColor.rgb;
             #endif
+
+            if (_Key_Engage > 0.5) finalColor += real3(0.027, 0.015, 0.078);
 
             // finalColor = multiMap.r;
 
@@ -170,7 +175,9 @@ Shader "CustomRP/Chara/CharaHair"
         VertexOutput vertOutline(VertexInput i)
         {
             VertexOutput o = (VertexOutput)0;
-            real3 outline = i.normalDirOS * 0.001 * _OutlineScale * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
+            float distToCam = length(TransformObjectToWorld(i.positionOS) - _WorldSpaceCameraPos);
+            float distFactor = max(min(distToCam * unity_CameraInvProjection._m11, 1.16577) / ((1.5 - 0.6499 * _DrawObjectPassData.z) * 0.46631), 1.0);
+            real3 outline = i.normalDirOS * 0.001 * _OutlineScale * _OutlineGameScale * distFactor * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
             o.positionCS = TransformObjectToHClip(i.positionOS + outline);
             return o;
         }
@@ -179,6 +186,7 @@ Shader "CustomRP/Chara/CharaHair"
         {
             real2 positionPixel = i.positionCS.xy;
             DitherClip(_DitherAlphaValue, positionPixel);
+            if (_Key_Engage > 0.5) return real4(0.223022, 0.223022, 1.0, _OutlineColor.a);
             return _OutlineColor;
         }
 

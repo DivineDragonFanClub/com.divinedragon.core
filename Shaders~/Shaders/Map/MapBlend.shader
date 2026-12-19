@@ -197,7 +197,7 @@ Shader "CustomRP/Map/MapBlend" {
 
             float3 N_geo = normalize(i.normalWS);
             float3 T     = normalize(i.tangentWS);
-            float3 B     = normalize(i.bitangentWS);
+            float3 B     = SafeNormalize(i.bitangentWS);
             float3x3 TBN = float3x3(T, B, N_geo);
 
 
@@ -228,7 +228,7 @@ Shader "CustomRP/Map/MapBlend" {
 
             float NdotV   = saturate(dot(N_geo, V));
 
-            float2 toonUV = float2(saturate(NdotL01), 0.5);
+            float2 toonUV = float2(saturate(NdotL01), _DrawObjectPassData.y);
             float toonRamp = SAMPLE_TEXTURE2D(_ToonRamp, sampler_ToonRamp, toonUV).x;
 
 

@@ -86,7 +86,6 @@ Shader "CustomRP/Map/MapLeaf" {
             float4 positionOS  : POSITION;
             float3 normalOS    : NORMAL;
             float4 tangentOS   : TANGENT;
-            float4 color       : COLOR;
             float2 uv          : TEXCOORD0;
             float2 lightmapUV  : TEXCOORD1;
         };
@@ -99,10 +98,10 @@ Shader "CustomRP/Map/MapLeaf" {
             float3 tangentWS   : TEXCOORD2;
             float3 bitangentWS : TEXCOORD3;
             float2 uv          : TEXCOORD4;
-            float4 color       : TEXCOORD5;
             float4 shadowCoord : TEXCOORD6;
             float  fogFactor   : TEXCOORD7;
             DECLARE_LIGHTMAP_OR_SH(lightmapUV, vertexSH, 8);
+            float4 transl      : TEXCOORD9;
         };
 
 
@@ -126,81 +125,50 @@ Shader "CustomRP/Map/MapLeaf" {
             o.tangentWS   = TransformObjectToWorldDir(i.tangentOS.xyz);
             o.bitangentWS = cross(o.normalWS, o.tangentWS) * i.tangentOS.w * unity_WorldTransformParams.w;
             o.uv          = TRANSFORM_TEX(i.uv, _BaseMap);
-            o.color       = i.color;
             o.shadowCoord = TransformWorldToShadowCoord(positionWS);
             o.fogFactor   = ComputeFogFactor(o.positionCS.z);
             OUTPUT_LIGHTMAP_UV(i.lightmapUV, unity_LightmapST, o.lightmapUV);
             OUTPUT_SH(o.normalWS, o.vertexSH);
+
+            float3 Lv = normalize(_MainLightPosition.xyz);
+            float3 Vv = SafeNormalize(GetWorldSpaceViewDir(positionWS));
+            float b = saturate((-dot(Lv, Vv) - (1.0 - 2.0 * _TranslucentRange)) / max(2.0 * _TranslucentRange, 1e-5));
+            b = b * b * (3.0 - 2.0 * b) * i.uv.y;
+            o.transl = float4(b * _LightEmmision * _MainLightColor.rgb, 1.0 + b * _LambertScale);
             return o;
         }
 
         float4 frag(Varyings i) : SV_TARGET
         {
-            float4 baseMap   = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv);
+            float4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv);
+            clip(baseMap.a * _BaseColor.a - _Cutoff);
 
-            clip(baseMap.a - _Cutoff);
-
-            float4 bumpRaw   = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv);
-            float4 multiMap  = SAMPLE_TEXTURE2D(_MultiMap, sampler_MultiMap, i.uv);
-            float occlusion  = multiMap.b;
-
-
-            float3 N_geo = normalize(i.normalWS);
-            float3 T     = normalize(i.tangentWS);
-            float3 B     = normalize(i.bitangentWS);
-            float3x3 TBN = float3x3(T, B, N_geo);
-
-            float3 normalTS = UnpackNormalScale(bumpRaw, _BumpScale);
-            #if defined(_S_KEY_DETAIL)
-                float3 ndetTS = UnpackNormalScale(
-                    SAMPLE_TEXTURE2D(_DetailBumpMap, sampler_DetailBumpMap,
-                                     i.uv * _DetailBumpMap_ST.xy + _DetailBumpMap_ST.zw),
-                    _DetailBumpScale * 0.5);
-                normalTS = normalize(float3(normalTS.xy + ndetTS.xy, normalTS.z * ndetTS.z));
+            float4 bumpRaw  = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv);
+            float4 multiMap = SAMPLE_TEXTURE2D(_MultiMap, sampler_MultiMap, i.uv);
+            float roughness = multiMap.r;
+            float metallic  = multiMap.g;
+            #if defined(_S_KEY_MAP_SKIP_SPECULAR)
+                metallic = 0.0;
             #endif
-            float3 N = normalize(mul(normalTS, TBN));
+
+            float nx = 2.0 * bumpRaw.r * bumpRaw.a - 1.0;
+            float ny = 2.0 * bumpRaw.g - 1.0;
+            float nz = sqrt(max(0.0, 1.0 - min(nx * nx + ny * ny, 1.0)));
+            float3 N = normalize(i.tangentWS) * (nx * _BumpScale) + SafeNormalize(i.bitangentWS) * (ny * _BumpScale) + normalize(i.normalWS) * nz;
 
             float3 V = SafeNormalize(GetWorldSpaceViewDir(i.positionWS));
-
             Light mainLight = GetMainLight(i.shadowCoord);
             float mapShadow = mainLight.shadowAttenuation;
             #if defined(SHADOWS_SHADOWMASK) && defined(LIGHTMAP_ON)
                 mapShadow = min(mapShadow, 1.0 + dot(SAMPLE_TEXTURE2D(unity_ShadowMask, samplerunity_Lightmap, i.lightmapUV) - 1.0, _MainLightOcclusionProbes));
             #endif
             float3 L = SafeNormalize(mainLight.direction);
-            float NdotL01 = dot(N, L) * 0.5 + 0.5;
-
-
-            float NdotV   = saturate(dot(N_geo, V));
-
-            float2 toonUV  = float2(saturate(NdotL01 * occlusion), 0.5);
-            float toonRamp = SAMPLE_TEXTURE2D(_ToonRamp, sampler_ToonRamp, toonUV).x;
-
-
-            toonRamp = min(toonRamp, saturate(NdotL01));
-
-            #if defined(_S_KEY_TOON_SHADOW)
-                toonRamp = lerp(_ToonShadowRate, toonRamp, mainLight.shadowAttenuation);
-            #endif
+            float ndlRaw = dot(N, L);
+            float NdotL  = saturate(ndlRaw);
+            float NdotV  = saturate(dot(N, V));
 
             float3 albedo = baseMap.rgb * _BaseColor.rgb;
-
-
-            float wrap = saturate(dot(-N, L) + _TranslucentRange);
-            float3 transmission = albedo * (wrap * _LambertScale * _LightEmmision)
-                                * mainLight.shadowAttenuation;
-
-
-            float3 rim = 0;
-            #if defined(_S_KEY_RIM_LIGHT)
-                float rimEdge   = smoothstep(1.0 - _RimLightBlend, 1.0, 1.0 - NdotV) * _RimLightScale;
-                float3 rimColor = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, NdotL01 * occlusion);
-                rim = rimColor * rimEdge;
-            #endif
-
-
-            float3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
-
+            float omr = 0.96 * (1.0 - metallic);
 
             float3 bakedGI;
             #if defined(LIGHTMAP_ON)
@@ -213,27 +181,46 @@ Shader "CustomRP/Map/MapLeaf" {
                     #endif
                 }
             #else
-                bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
-            #endif
-            #if !defined(LIGHTMAP_ON)
-                bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
+                bakedGI = SampleSH(N);
             #endif
 
+            float3 directLight = NdotL * mapShadow * unity_LightData.z * mainLight.color;
+            float3 pbr = (bakedGI + directLight) * (albedo * omr) * i.transl.w + i.transl.rgb;
 
-            float3 directLight = toonRamp * mainLight.color * mapShadow;
-            #if defined(LIGHTMAP_ON)
-                float3 lighting    = (bakedGI + directLight) * occlusion;
+            float rampV = _DrawObjectPassData.y;
+            float3 rampLit  = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(saturate(ndlRaw * 0.5 + 0.5), rampV), 0).rgb;
+            float3 rampDark = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(0.0, rampV), 0).rgb;
+            float3 toon = albedo * lerp(rampLit, rampDark, (1.0 - mapShadow) * _ToonShadowRate);
+            float3 finalColor = lerp(pbr, toon, _Standard_To_Ramp);
+
+            #if !defined(_S_KEY_MAP_SKIP_SPECULAR)
+                float rough = max(roughness * roughness, 0.0078125);
+                float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+                float3 R = reflect(-V, N);
+                float4 probeRaw = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, R, PerceptualRoughnessToMipmapLevel(roughness));
+                float3 probeColor = DecodeHDREnvironment(probeRaw, unity_SpecCube0_HDR);
+                float grazing = saturate(1.0 - roughness + 1.0 - omr);
+                float fres = pow(1.0 - NdotV, 4.0);
+                finalColor += probeColor * (1.0 / (rough * rough + 1.0)) * lerp(F0, grazing.xxx, fres);
+                float3 H = SafeNormalize(L + V);
+                float NoH = saturate(dot(N, H));
+                float LoH = saturate(dot(L, H));
+                float d = NoH * NoH * (rough * rough - 1.0) + 1.00001;
+                float spec = rough * rough / (d * d * max(0.1, LoH * LoH) * (rough * 4.0 + 2.0)) - 6.1e-5;
+                finalColor += F0 * min(max(spec, 0.0), 100.0) * directLight;
             #else
-                float3 lighting = (directLight + bakedGI) * occlusion;
+                finalColor += (bakedGI + directLight) * albedo * 0.04;
             #endif
-            float3 finalColor = rim + albedo * lighting + transmission + emission;
 
-            #if defined(_S_KEY_MUL_VERTEX_COLOR)
-                finalColor *= i.color.rgb;
+            #if defined(_S_KEY_RIM_LIGHT)
+                if (_RimLightScale > 0.0 && _RimLightBlend > 0.0)
+                {
+                    float x = saturate(1.0 - NdotV / _RimLightBlend);
+                    finalColor += x * x * (3.0 - 2.0 * x) * (ndlRaw >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb) * _RimLightScale;
+                }
             #endif
 
             finalColor = MixFog(finalColor, i.fogFactor);
-
             return float4(finalColor, baseMap.a * _BaseColor.a);
         }
         ENDHLSL
@@ -248,8 +235,6 @@ Shader "CustomRP/Map/MapLeaf" {
             HLSLPROGRAM
             #pragma shader_feature _ _S_KEY_RIM_LIGHT
             #pragma shader_feature _ _S_KEY_TOON_SHADOW
-            #pragma shader_feature _ _S_KEY_DETAIL
-            #pragma shader_feature _ _S_KEY_MUL_VERTEX_COLOR
             #pragma shader_feature _ _S_KEY_MAP_SKIP_SPECULAR
             #pragma shader_feature _ _S_KEY_VERTEX_COLOR_WEIGHT
             #pragma multi_compile _ FOG_LINEAR
@@ -290,7 +275,7 @@ Shader "CustomRP/Map/MapLeaf" {
             }
             half4 shadowFrag(ShadowVaryings i) : SV_TARGET
             {
-                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a;
+                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a * _BaseColor.a;
                 clip(a - _Cutoff);
                 return 0;
             }
@@ -324,7 +309,7 @@ Shader "CustomRP/Map/MapLeaf" {
             }
             half4 depthFrag(DepthVaryings i) : SV_TARGET
             {
-                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a;
+                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a * _BaseColor.a;
                 clip(a - _Cutoff);
                 return 0;
             }
@@ -363,7 +348,7 @@ Shader "CustomRP/Map/MapLeaf" {
             }
             half4 dnFrag(DnVaryings i) : SV_TARGET
             {
-                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a;
+                float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a * _BaseColor.a;
                 clip(a - _Cutoff);
                 return half4(normalize(i.normalWS) * 0.5 + 0.5, 0);
             }

@@ -152,9 +152,7 @@ Shader "CustomRP/Map/MapCloth" {
             float occlusion = multiMap.b;
 
             float3 N_geo = normalize(i.normalWS);
-            float3 T     = normalize(i.tangentWS);
-            float3 B     = normalize(i.bitangentWS);
-            float3x3 TBN = float3x3(T, B, N_geo);
+            float3x3 TBN = float3x3(i.tangentWS, i.bitangentWS, i.normalWS);
 
             float3 normalTS = UnpackNormalScale(bumpRaw, _BumpScale);
             #if defined(_S_KEY_DETAIL)
@@ -177,7 +175,7 @@ Shader "CustomRP/Map/MapCloth" {
             float NdotL01 = dot(N, L) * 0.5 + 0.5;
             float NdotV   = saturate(dot(N_geo, V));
 
-            float2 toonUV = float2(saturate(NdotL01 * occlusion), 0.5);
+            float2 toonUV = float2(saturate(NdotL01 * occlusion), _DrawObjectPassData.y);
             float toonRamp = SAMPLE_TEXTURE2D(_ToonRamp, sampler_ToonRamp, toonUV).x;
 
             toonRamp = min(toonRamp, saturate(NdotL01));

@@ -46,9 +46,10 @@ Shader "CustomRP/Chara/CharaBrow"
         uniform real4 _RimLightColorShadow;
         uniform real _RimLightBlend;
         uniform real _RimLightScale;
+        uniform real _LightColorToWhite;
 
-        uniform real4 _OutlineColor;
-        uniform real _OutlineScale;
+        uniform float _Key_Engage;
+        uniform real4 _EngageEmissionColor;
         CBUFFER_END
 
         real DitherClip(real ditherAlpha, real2 positionPixel)
@@ -117,27 +118,14 @@ Shader "CustomRP/Chara/CharaBrow"
 
             // 最终混合
             real3 finalColor = baseMap.rgb * _BaseColor.rgb;
-            finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.4);  // 受灯光影响因子
+            finalColor *= lerp(mainLight.color, real3(1, 1, 1), _LightColorToWhite);
+
+            if (_Key_Engage > 0.5) finalColor += _EngageEmissionColor.rgb;
 
 
             real finalAlpha = 1;
             DitherClip(_DitherAlphaValue, positionPixel);
             return real4(finalColor , finalAlpha);
-        }
-
-        VertexOutput vertOutline(VertexInput i)
-        {
-            VertexOutput o = (VertexOutput)0;
-            real3 outline = i.normalDirOS * 0.001 * _OutlineScale * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
-            o.positionCS = TransformObjectToHClip(i.positionOS + outline);
-            return o;
-        }
-
-        real4 fragOutline(VertexOutput i):SV_TARGET
-        {
-            real2 positionPixel = i.positionCS.xy;
-            DitherClip(_DitherAlphaValue, positionPixel);
-            return _OutlineColor;
         }
 
         ENDHLSL
@@ -164,20 +152,6 @@ Shader "CustomRP/Chara/CharaBrow"
 
             #pragma vertex vert
             #pragma fragment frag
-
-            ENDHLSL
-        }
-
-        pass
-        {
-            Name "Outline"
-            Tags {"LightMode"="SRPDefaultUnlit"}
-            //"LIGHTMODE" = "Outline"
-            Cull Front
-
-            HLSLPROGRAM
-            #pragma vertex vertOutline
-            #pragma fragment fragOutline
 
             ENDHLSL
         }

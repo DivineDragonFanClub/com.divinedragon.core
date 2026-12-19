@@ -235,9 +235,7 @@ Shader "CustomRP/Chara/CharaRing"
 
                 float3 N_geo = normalize(i.normalWS);
                 #if defined(_NORMALMAP)
-                    float3 T = normalize(i.tangentWS);
-                    float3 B = normalize(i.bitangentWS);
-                    float3x3 TBN = float3x3(T, B, N_geo);
+                    float3x3 TBN = float3x3(i.tangentWS, i.bitangentWS, i.normalWS);
                     float3 normalTS = UnpackNormalScale(
                         SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv), _BumpScale);
 
@@ -264,7 +262,7 @@ Shader "CustomRP/Chara/CharaRing"
                 float NdotV   = saturate(dot(N, V));
 
                 float rampU = saturate(occlusion + NdotL01 - 1.0);
-                float3 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(rampU, 0.625), 0).rgb;
+                float3 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(rampU, _DrawObjectPassData.y), 0).rgb;
 
                 toonRamp *= lerp(_ToonShadowColor.rgb, float3(1, 1, 1), saturate((rampU - 0.4375) * 8.0));
 
@@ -317,8 +315,7 @@ Shader "CustomRP/Chara/CharaRing"
                 #endif
 
 
-                float3 lightRaw   = mainLight.color / max(1.0, max(mainLight.color.r, max(mainLight.color.g, mainLight.color.b)));
-                float3 lightColor = lerp(lightRaw, float3(1, 1, 1), saturate(_LightColorToWhite));
+                float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), _LightColorToWhite);
                 float3 finalColor = albedo * finalRamp * lightColor + rim + emission;
 
                 #if defined(_KEY_DITHER_ALPHA)
@@ -364,7 +361,7 @@ Shader "CustomRP/Chara/CharaRing"
 
 
                 float distToCam   = length(TransformObjectToWorld(i.positionOS.xyz) - _WorldSpaceCameraPos);
-                float distFactor  = clamp(distToCam, 1.5, 2.5) / 1.5;
+                float distFactor  = max(min(distToCam * unity_CameraInvProjection._m11, 1.16577) / ((1.5 - 0.6499 * _DrawObjectPassData.z) * 0.46631), 1.0);
                 float outlineW    = i.color.r * _OutlineScale * _OutlineGameScale * distFactor * 0.001;
                 float3 positionOS = i.positionOS.xyz + i.normalOS * outlineW;
 

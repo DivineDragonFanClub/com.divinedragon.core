@@ -10,7 +10,7 @@ Shader "CustomRP/Map/MapStandard" {
         [Toggle(_S_KEY_TOON_SHADOW)] _S_Key_ToonShadow ("ApplyToonShadow", Float) = 0
         _ToonShadowRate ("ToonShadowRate", Range(0, 1)) = 0.5
         _EmissionMap ("Emission Map", 2D) = "black" { }
-        [HDR] _EmissionColor ("Emission Color", Color) = (0,0,0,1)
+        _EmissionColor ("Emission Color", Color) = (0,0,0,1)
         _Cutoff ("Alpha Cutoff", Range(0, 1)) = 0.5
         [Toggle(_S_KEY_DETAIL)] _S_Key_Detail ("Detail", Float) = 0
         _DetailBumpMap ("Detail Normal Map", 2D) = "bump" { }
@@ -160,11 +160,13 @@ Shader "CustomRP/Map/MapStandard" {
 
             float3 N_geo = normalize(i.normalWS);
             float3 T     = normalize(i.tangentWS);
-            float3 B     = normalize(i.bitangentWS);
+            float3 B     = SafeNormalize(i.bitangentWS);
             float3x3 TBN = float3x3(T, B, N_geo);
 
-            float3 normalTS = UnpackNormalScale(bumpRaw, _BumpScale);
-            float3 N = normalize(mul(normalTS, TBN));
+            float nx = 2.0 * bumpRaw.r * bumpRaw.a - 1.0;
+            float ny = 2.0 * bumpRaw.g - 1.0;
+            float nz = sqrt(max(0.0, 1.0 - min(nx * nx + ny * ny, 1.0)));
+            float3 N = T * (nx * _BumpScale) + B * (ny * _BumpScale) + N_geo * nz;
 
             float3 V = SafeNormalize(GetWorldSpaceViewDir(i.positionWS));
 
@@ -179,8 +181,9 @@ Shader "CustomRP/Map/MapStandard" {
             float NdotV   = saturate(dot(N, V));
 
 
-            float3 rampLit  = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(saturate(NdotL01), 0.0625), 0).rgb;
-            float3 rampDark = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(0.0, 0.0625), 0).rgb;
+            float rampV = _DrawObjectPassData.y;
+            float3 rampLit  = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(saturate(NdotL01), rampV), 0).rgb;
+            float3 rampDark = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(0.0, rampV), 0).rgb;
             float toonT = 0.0;
             #if defined(_S_KEY_TOON_SHADOW)
                 toonT = (1.0 - mapShadow) * _ToonShadowRate;

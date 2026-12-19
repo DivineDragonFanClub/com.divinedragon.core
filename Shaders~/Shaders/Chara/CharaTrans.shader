@@ -43,11 +43,13 @@ Shader "CustomRP/Chara/CharaTrans" {
 
         CBUFFER_START(UnityPerMaterial)
         uniform real4 _BaseColor;
+        uniform float4 _BaseMap_ST;
         uniform real4 _ToonShadowColor;
         uniform real _BumpScale;
         uniform real _OcclusionIntensity;
         uniform real4 _OutlineColor;
         uniform real _OutlineScale;
+        uniform real _OutlineGameScale;
         uniform real _OutlineOriginalColorRate;
         uniform real _OutlineTexMipLevel;
 
@@ -111,7 +113,7 @@ Shader "CustomRP/Chara/CharaTrans" {
             real2 positionPixel = i.positionCS.xy;
             
             // 向量准备
-            real3x3 TBN = transpose(real3x3(normalize(i.tangentDirWS), normalize(i.bitangentDirWS), normalize(i.normalDirWS)));
+            real3x3 TBN = transpose(real3x3(normalize(i.tangentDirWS), SafeNormalize(i.bitangentDirWS), normalize(i.normalDirWS)));
             real3 normalDirTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_LinearClamp, i.uv).gbar, _BumpScale);
             real3 normalDirWS = normalize(mul(TBN, normalDirTS));
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
@@ -166,13 +168,20 @@ Shader "CustomRP/Chara/CharaTrans" {
         VertexOutput vertOutline(VertexInput i)
         {
             VertexOutput o = (VertexOutput)0;
-            real3 outline = i.normalDirOS * 0.001 * _OutlineScale * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
+            float distToCam = length(TransformObjectToWorld(i.positionOS) - _WorldSpaceCameraPos);
+            float distFactor = max(min(distToCam * unity_CameraInvProjection._m11, 1.16577) / ((1.5 - 0.6499 * _DrawObjectPassData.z) * 0.46631), 1.0);
+            real3 outline = i.normalDirOS * 0.001 * _OutlineScale * _OutlineGameScale * distFactor * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
             o.positionCS = TransformObjectToHClip(i.positionOS + outline);
+            o.uv = i.uv0 * _BaseMap_ST.xy + _BaseMap_ST.zw;
             return o;
         }
 
         real4 fragOutline(VertexOutput i): SV_TARGET
         {
+            #if defined(_KEY_ENGAGE)
+                return real4(0.223022, 0.223022, 1.0, _OutlineColor.a);
+            #endif
+
             real4 output;
     
             float3 temp_2 = SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_LinearClamp, i.uv, _OutlineTexMipLevel);
@@ -241,6 +250,7 @@ Shader "CustomRP/Chara/CharaTrans" {
             Cull Front
 
             HLSLPROGRAM
+            #pragma shader_feature _ _KEY_ENGAGE
             #pragma vertex vertOutline
             #pragma fragment fragOutline
 

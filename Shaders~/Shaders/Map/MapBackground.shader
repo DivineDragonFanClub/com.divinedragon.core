@@ -82,7 +82,7 @@ Shader "CustomRP/Map/MapBackground" {
             float3 N_geo = normalize(i.normalWS);
             #if defined(_NORMALMAP)
                 float3 T = normalize(i.tangentWS);
-                float3 B = normalize(i.bitangentWS);
+                float3 B = SafeNormalize(i.bitangentWS);
                 float3x3 TBN = float3x3(T, B, N_geo);
                 float3 normalTS = UnpackNormalScale(
                     SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv), _BumpScale);

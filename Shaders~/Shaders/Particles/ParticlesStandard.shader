@@ -65,7 +65,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 		_AC_Params2 ("AC Params 2", Vector) = (0,0,0,0)
 		_AC_MiddleColor ("AC MiddleColor", Color) = (1,0,0,1)
 		_GameColor ("Game Color", Color) = (1,1,1,1)
-		[HDR]_EnvColor ("Environment Color", Color) = (1,1,1,1)
+		_EnvColor ("Environment Color", Color) = (1,1,1,1)
 		[Toggle(APPLY_SUN_OCCLUSION)] _ApplySunOcclusion ("Apply Sun Occlusion", Float) = 0
 		[Enum(UnityEngine.Rendering.BlendOp)] _BlendOp ("Blend Operation", Float) = 0
 		[Enum(UnityEngine.Rendering.BlendMode)] _BlendSrc ("Blend Source", Float) = 5
@@ -114,6 +114,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 			#pragma shader_feature_local _ APPLY_SUN_OCCLUSION
 			#pragma shader_feature_local _ USE_SOFTPARTICLE
 			#pragma shader_feature_local _ USE_ALPHACRUNCH
+			#pragma shader_feature_local _ USE_EDGE_FADE
 
 			CBUFFER_START(UnityPerMaterial)
 
@@ -211,6 +212,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				float4 texcoord1: TEXCOORD1;
 				float4 tangent: TANGENT;
 				float4 extra : TEXCOORD2;
+				float3 viewDir : TEXCOORD3;
             };
 
 		ENDHLSL
@@ -233,6 +235,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				OUT.texcoord1 = IN.texcoord1;
 				OUT.tangent = IN.tangent;
 				OUT.extra = float4(OUT.vertex.w, 0, 0, 0);
+				OUT.viewDir = GetWorldSpaceViewDir(TransformObjectToWorld(IN.vertex.xyz));
 				#if defined(USE_ALPHACRUNCH)
 					float acAge = OUT.texcoord0.z;
 					float4 acP = acAge >= _AC_Params0.w ? _AC_Params1 : _AC_Params0;
@@ -386,12 +389,14 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				#elif TEX0_OP_GRAB
 					float4 tex = tex0;
 				#else
-					float4 tex = float4(0, 0, 0, 1);
+					float4 tex = float4(0, 0, 0, 0);
 				#endif
 
 
 				#if TEX1_OP_ADD || TEX1_OP_SUB
 					tex = tex1 + tex;
+				#elif TEX1_OP_MUL && TEX0_OP_NONE
+					tex = tex1;
 				#elif TEX1_OP_MUL
 					tex = tex1 * tex;
 				#endif
@@ -416,7 +421,14 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				float fadeA = 1.0;
 
 				#if defined(USE_ALPHACRUNCH)
-					fadeA *= saturate((tex.w - (IN.extra.y - _AC_Params2.z)) / max(2.0 * _AC_Params2.z, 1e-4));
+					float acWidth = 2.0 * _AC_Params2.z;
+					if (abs(acWidth) < 1e-4) acWidth = 1e-4;
+					fadeA *= saturate((tex.w - (IN.extra.y - _AC_Params2.z)) / acWidth);
+				#endif
+
+				#if defined(USE_EDGE_FADE)
+					float ndv = min(abs(dot(normalize(IN.normal), normalize(IN.viewDir))), 1.0);
+					fadeA *= saturate((ndv - _EdgeFade_SoftPtcl.x) / max(_EdgeFade_SoftPtcl.y - _EdgeFade_SoftPtcl.x, 1e-4));
 				#endif
 
 				#if defined(USE_SOFTPARTICLE)
@@ -431,9 +443,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				#endif
 
 				tex.w *= fadeA;
-				#if !TEX0_OP_NONE
-					tex *= vertCol;
-				#endif
+				tex *= vertCol;
 				tex.w = saturate(tex.w);
 				return tex;
             }

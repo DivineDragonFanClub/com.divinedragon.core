@@ -3,7 +3,7 @@ Shader "CustomRP/Chara/CharaBmap"
     Properties
     {
         _Color ("Color", Color) = (1,1,1,1)
-        _EmissionColor ("Emission", Color) = (0,0,0,0)
+        [HDR] _EmissionColor ("Emission", Color) = (0,0,0,0)
         _BaseMap ("Albedo", 2D) = "white" { }
         _MultiMap ("Multi", 2D) = "white" { }
         _ShadowPower ("ShadowPower", Range(0, 1)) = 0.75
@@ -16,14 +16,14 @@ Shader "CustomRP/Chara/CharaBmap"
         _ColorChangeMask025 ("Mask 0.25", Color) = (0,0,0,0)
         _RimPower ("RimPower", Range(2, 20)) = 3
         [Toggle] _EmblemFlag ("Emblem", Float) = 0
-        _EmblemRimColor ("Emblem RimColor", Color) = (0.2509804,1.992157,2.996078,0)
-        _EmblemEmissionColor ("Emblem EmissionColor", Color) = (0.03921569,0.3529412,0.3529412,0)
+        [HDR] _EmblemRimColor ("Emblem RimColor", Color) = (0.2509804,1.992157,2.996078,0)
+        [HDR] _EmblemEmissionColor ("Emblem EmissionColor", Color) = (0.03921569,0.3529412,0.3529412,0)
         _EmblemEmissionPower ("Emblem EmissionPower", Range(0, 1)) = 0
-        _EmblemOutlineEmissionColor ("Emblem OutlineEmissionColor", Color) = (0,2.573314,4.237095,1)
+        [HDR] _EmblemOutlineEmissionColor ("Emblem OutlineEmissionColor", Color) = (0,2.573314,4.237095,1)
         _EmblemOutlineEmissionPower ("Emblem OutlineEmissionPower", Range(0, 1)) = 0
         [Toggle(_S_KEY_MORPH_DRESS)] _MorphDressFlag ("Morph Dress", Float) = 0
         [Toggle] _SpecialRimFlag ("Special Rim Flag", Float) = 0
-        _SpecialRimColor ("Special Rim Color", Color) = (7.498039,0.2509804,0.2509804,0)
+        [HDR] _SpecialRimColor ("Special Rim Color", Color) = (7.498039,0.2509804,0.2509804,0)
         [Toggle] _SpecialMaskEmissionFlag ("Special Mask Emission Flag", Float) = 0
         _SpecialEmissionMap ("Special Emission Mask", 2D) = "white" { }
         [HDR] _SpecialEmissionColor ("Special Emission Color", Color) = (0,0,0,0)
@@ -33,8 +33,8 @@ Shader "CustomRP/Chara/CharaBmap"
         _DangerShowingRimBlendFactor ("DangerShowingRimBlendFactor", Range(0, 10)) = 4
         _DangerShowingBlendRate ("DangerShowingBlendRate", Range(0, 1)) = 0
         _ActedBlendRate ("ActedBlendRate", Range(0, 1)) = 0
-        _GameEmissionColor ("GameEmissionColor", Color) = (0,0,0,0)
-        _GameOutlineEmissionColor ("GameOutlineEmissionColor", Color) = (0,0,0,0)
+        [HDR] _GameEmissionColor ("GameEmissionColor", Color) = (0,0,0,0)
+        [HDR] _GameOutlineEmissionColor ("GameOutlineEmissionColor", Color) = (0,0,0,0)
         [Toggle(_KEY_DITHER_ALPHA)] _Key_DitherAlpha ("Use Dither Alpha", Float) = 0
         _DitherAlphaValue ("Dither Alpha Value", Range(0, 1)) = 1
         _SilhouetteColorGroup ("Stencil Group", Float) = 1
@@ -74,6 +74,7 @@ Shader "CustomRP/Chara/CharaBmap"
         uniform real _RimLightBlend;
         uniform real _RimLightScale;
         uniform real _Mask_ON;
+        uniform real _MorphDressFlag;
 
         uniform real4 _EmissionColor;
         uniform real _RimPower;
@@ -166,9 +167,7 @@ Shader "CustomRP/Chara/CharaBmap"
             real3 positionWS = i.positionWS;
             real2 positionPixel = i.positionCS.xy;
 
-            real3x3 TBN = transpose(real3x3(normalize(i.tangentDirWS), normalize(i.bitangentDirWS), normalize(i.normalDirWS)));
-            real3 normalDirTS = UnpackNormal(real4(0.5,0.5,1.0,1.0));
-            real3 normalDirWS = normalize(mul(TBN, normalDirTS));
+            real3 normalDirWS = normalize(i.normalDirWS);
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
             real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
             Light mainLight = GetCharaLight();
@@ -191,6 +190,14 @@ Shader "CustomRP/Chara/CharaBmap"
                 baseMap.rgb = baseMap.rgb * maskCol;
             }
 
+            real3 tinted = baseMap.rgb * _Color.rgb;
+
+            if (_MorphDressFlag > 0.5)
+            {
+                real3 morph = BmapRgb2Hsv(tinted);
+                tinted = BmapHsv2Rgb(real3(morph.x, morph.y * 0.25, morph.z * 0.5));
+            }
+
             real nv = saturate(dot(normalDirWS, viewDirWS));
             real rimT = pow(max(1.0 - nv, 0.0001), sin(_Time.y * 2.5) + _RimPower);
             real3 rimCol = _EmblemFlag * _EmblemRimColor.rgb + _SpecialRimFlag * _SpecialRimColor.rgb;
@@ -200,7 +207,7 @@ Shader "CustomRP/Chara/CharaBmap"
                 + _SpecialMaskEmissionFlag * specialEmit * _SpecialEmissionColor.rgb;
             addCol = addCol * (1.0 - 0.75 * _ActedBlendRate);
 
-            real3 finalColor = baseMap.rgb * _Color.rgb * occlusion + addCol;
+            real3 finalColor = tinted * occlusion + addCol;
 
             real danger = saturate(max(pow(max(1.0 - nv, 0.0001), _DangerShowingRimPower), _DangerShowingRimMin) * (_DangerShowingBlendRate * _DangerShowingRimBlendFactor));
             finalColor = lerp(finalColor, _DangerShowingColor.rgb, danger);

@@ -14,7 +14,7 @@ Shader "CustomRP/Chara/CharaStandard"
         _Makeup ("Makeup", Range(0, 1)) = 0
         _OcclusionIntensity ("Occlusion Intensity", Range(0, 1)) = 0.5
         _EmissionMap ("Emission Map", 2D) = "black" { }
-        [HDR] _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
+        _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
 
         _OutlineColor ("Outline Color", Color) = (0.294, 0.243, 0.243, 1)
         _OutlineScale ("Outline Scale", Range(0, 10)) = 4
@@ -23,7 +23,7 @@ Shader "CustomRP/Chara/CharaStandard"
         _OutlineGameScale ("Outline Game Scale", Range(0, 1)) = 1
         [Toggle] _DisableOutline ("Disable Outline", Float) = 0
 
-        [Toggle(_S_KEY_RIMLIGHT_ON)] _S_Key_RimLight ("Use Rim Light", Float) = 1
+        [Toggle] _S_Key_RimLight ("Use Rim Light", Float) = 1
         _RimLightColorLight ("Rim Light Color Light", Color) = (0.690, 0.7098, 0.8980, 1)
         _RimLightColorShadow ("Rim Light Color Shadow", Color) = (0.4588, 0.4784, 0.6588, 1)
         _RimLightBlend ("Rim Light Blend", Range(0, 1)) = 0.25
@@ -138,6 +138,11 @@ Shader "CustomRP/Chara/CharaStandard"
             float _BumpCameraAttenuation;
             float _DisableOutline;
             float _Preset;
+            float _S_Key_MorphSkin;
+            float _S_Key_MorphDress;
+            float _S_Key_StandardColor;
+            float _S_Key_StandardSkin;
+            float _Key_Engage;
         CBUFFER_END
 
 
@@ -176,11 +181,11 @@ Shader "CustomRP/Chara/CharaStandard"
             #pragma vertex vert
             #pragma fragment frag
             #pragma shader_feature _ _NORMALMAP
-            #pragma shader_feature _ _S_KEY_RIMLIGHT_ON
             #pragma shader_feature _ _S_KEY_BUMP_ATTENUATION
             #pragma shader_feature _ _S_KEY_COLOR_CHANGE_MASK
             #pragma shader_feature _ _KEY_DITHER_ALPHA
             #pragma shader_feature _ _KEY_ENGAGE
+            #pragma shader_feature _ _EMISSION
             #pragma multi_compile_fog
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
@@ -200,6 +205,7 @@ Shader "CustomRP/Chara/CharaStandard"
                 float4 shadowCoord : TEXCOORD6;
                 float  fogFactor   : TEXCOORD7;
                 DECLARE_LIGHTMAP_OR_SH(lightmapUV, vertexSH, 8);
+                float2 uv2         : TEXCOORD9;
             };
 
             Varyings vert(Attributes i)
@@ -211,6 +217,7 @@ Shader "CustomRP/Chara/CharaStandard"
                 o.tangentWS   = TransformObjectToWorldDir(i.tangentOS.xyz);
                 o.bitangentWS = cross(o.normalWS, o.tangentWS) * i.tangentOS.w * unity_WorldTransformParams.w;
                 o.uv          = TRANSFORM_TEX(i.uv, _BaseMap);
+                o.uv2         = i.lightmapUV;
                 o.color       = i.color;
                 o.shadowCoord = TransformWorldToShadowCoord(o.positionWS);
                 o.fogFactor   = ComputeFogFactor(o.positionCS.z);
@@ -221,6 +228,9 @@ Shader "CustomRP/Chara/CharaStandard"
 
             float4 frag(Varyings i) : SV_TARGET
             {
+                bool morphDress = _S_Key_MorphDress > 0.5;
+                bool morphSkin  = _S_Key_MorphSkin > 0.5;
+
                 float4 baseMap  = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv);
                 float4 multiMap = SAMPLE_TEXTURE2D(_MultiMap, sampler_MultiMap, i.uv);
 
@@ -235,9 +245,7 @@ Shader "CustomRP/Chara/CharaStandard"
 
                 float3 N_geo = normalize(i.normalWS);
                 #if defined(_NORMALMAP)
-                    float3 T = normalize(i.tangentWS);
-                    float3 B = normalize(i.bitangentWS);
-                    float3x3 TBN = float3x3(T, B, N_geo);
+                    float3x3 TBN = float3x3(i.tangentWS, i.bitangentWS, i.normalWS);
                     float3 normalTS = UnpackNormalScale(
                         SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv), _BumpScale);
 
@@ -264,11 +272,20 @@ Shader "CustomRP/Chara/CharaStandard"
                 float NdotV   = saturate(dot(N, V));
 
                 float rampU = saturate(occlusion + NdotL01 - 1.0);
-                float3 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(rampU, 0.625), 0).rgb;
+                float3 toonRamp, toonMetalRamp;
+                [branch] if (morphDress)
+                {
+                    toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp_Morph, sampler_ToonRamp_Morph, float2(rampU, _DrawObjectPassData.y), 0).rgb;
+                    toonMetalRamp = SAMPLE_TEXTURE2D_LOD(_ToonRampMetal_Morph, sampler_ToonRampMetal_Morph, float2(NdotV, roughness), 0).rgb;
+                }
+                else
+                {
+                    toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(rampU, _DrawObjectPassData.y), 0).rgb;
 
-                toonRamp *= lerp(_ToonShadowColor.rgb, float3(1, 1, 1), saturate((rampU - 0.4375) * 8.0));
+                    toonRamp *= lerp(_ToonShadowColor.rgb, float3(1, 1, 1), saturate((rampU - 0.4375) * 8.0));
 
-                float3 toonMetalRamp = SAMPLE_TEXTURE2D_LOD(_ToonRampMetal, sampler_ToonRampMetal, float2(NdotV, roughness), 0).rgb;
+                    toonMetalRamp = SAMPLE_TEXTURE2D_LOD(_ToonRampMetal, sampler_ToonRampMetal, float2(NdotV, roughness), 0).rgb;
+                }
 
                 float3 finalRamp = lerp(toonRamp, toonMetalRamp, metallic);
 
@@ -301,25 +318,66 @@ Shader "CustomRP/Chara/CharaStandard"
                     albedo = lerp(albedo * _BaseColor.rgb, lerp(_BaseColor.rgb, albedo, faceMask), saturate(_Makeup));
                 #endif
 
+                if (morphDress)
+                {
+                    float3 hsv = RgbToHsv(albedo);
+                    albedo = HsvToRgb(float3(hsv.x, hsv.y * 0.25, hsv.z * 0.5));
+                }
+
+                float3 morphGlow = 0;
+                [branch] if (morphSkin)
+                {
+                    albedo   *= 1.0 - SAMPLE_TEXTURE2D(_MorphPatternMap, sampler_MorphPatternMap, i.uv2).r;
+                    morphGlow = SAMPLE_TEXTURE2D(_MorphEmissionMap, sampler_MorphEmissionMap, i.uv2).rgb;
+                }
+
 
                 float3 rim = 0;
-                #if defined(_S_KEY_RIMLIGHT_ON)
-                    float rimEdge   = smoothstep(1.0 - _RimLightBlend, 1.0, 1.0 - NdotV) * _RimLightScale;
-                    float3 rimColor = NdotLraw >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb;
-                    rim = rimColor * rimEdge;
-                #endif
-
-
-                float3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
                 #if defined(_KEY_ENGAGE)
-                    float engageEdge = pow(1.0 - NdotV, 2.0);
-                    emission += _EngageEmissionColor.rgb * engageEdge;
+                bool engageEdge = _S_Key_StandardColor < 0.5;
+                #else
+                bool engageEdge = false;
+                #endif
+                if (engageEdge)
+                {
+                    float edge = max(0.0, (0.5 - NdotV) * 2.0);
+                    rim = float3(0.191528, 0.209961, 0.429443) * (edge * edge * (3.0 - 2.0 * edge));
+                    rim += _S_Key_StandardSkin > 0.5 ? float3(0.026993, 0.026993, 0.040985) : float3(0.026993, 0.014999, 0.078003);
+                }
+                else if (morphSkin)
+                {
+                    float edge = max(0.0, (0.5 - NdotV) * 2.0);
+                    rim = (NdotLraw >= 0.0 ? float3(0.992157, 0.854902, 0.854902) : float3(0.611765, 0.552941, 0.466667))
+                        * (edge * edge * (3.0 - 2.0 * edge) * 0.399902);
+                }
+                else
+                {
+                    float edge = saturate((_RimLightBlend - NdotV) / max(_RimLightBlend, 1e-5));
+                    float3 rimColor = NdotLraw >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb;
+                    rim = rimColor * (edge * edge * (3.0 - 2.0 * edge) * _RimLightScale);
+                }
+
+
+                float3 emission = 0;
+                #if defined(_EMISSION)
+                    emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
+                #endif
+                #if defined(_KEY_ENGAGE)
+                    if (!engageEdge) emission += _EngageEmissionColor.rgb;
                 #endif
 
 
-                float3 lightRaw   = mainLight.color / max(1.0, max(mainLight.color.r, max(mainLight.color.g, mainLight.color.b)));
-                float3 lightColor = lerp(lightRaw, float3(1, 1, 1), saturate(_LightColorToWhite));
-                float3 finalColor = albedo * finalRamp * lightColor + rim + emission;
+                float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), _LightColorToWhite);
+                float3 finalColor = albedo * finalRamp * lightColor + rim;
+
+                if (morphSkin)
+                {
+                    float  pulse = sin(_Time.x * 20.0);
+                    pulse *= pulse;
+                    float3 glow = float3(morphGlow.rg * (finalColor.rg + 1.0) * float2(149.803925 - 142.313721 * pulse, 0.784314 - 0.705882 * pulse), 0.0);
+                    finalColor = lerp(finalColor, glow, morphGlow.r);
+                }
+                finalColor += emission;
 
                 #if defined(_KEY_DITHER_ALPHA)
                     DitherClip(_DitherAlphaValue, i.positionCS.xy);
@@ -364,7 +422,7 @@ Shader "CustomRP/Chara/CharaStandard"
 
 
                 float distToCam   = length(TransformObjectToWorld(i.positionOS.xyz) - _WorldSpaceCameraPos);
-                float distFactor  = clamp(distToCam, 1.5, 2.5) / 1.5;
+                float distFactor  = max(min(distToCam * unity_CameraInvProjection._m11, 1.16577) / ((1.5 - 0.6499 * _DrawObjectPassData.z) * 0.46631), 1.0);
                 float outlineW    = i.color.r * _OutlineScale * _OutlineGameScale * distFactor * 0.001;
                 float3 positionOS = i.positionOS.xyz + i.normalOS * outlineW;
 
@@ -377,6 +435,8 @@ Shader "CustomRP/Chara/CharaStandard"
             half4 fragOutline(OutlineVaryings i) : SV_TARGET
             {
 
+
+                if (_Key_Engage > 0.5) return float4(0.223022, 0.223022, 1.0, _OutlineColor.a);
 
                 float3 baseLowMip = SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_BaseMap, i.uv, _OutlineTexMipLevel).rgb;
                 float3 tinted = baseLowMip * _BaseColor.rgb

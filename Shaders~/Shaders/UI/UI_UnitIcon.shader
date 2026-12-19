@@ -3,7 +3,6 @@ Shader "CustomRP/UI/UI_UnitIcon" {
 		[PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
 		[PerRendererData] _AlphaTex ("Alpha Texture", 2D) = "white" {}
 		_PalleteTexelWidth ("Pallete Texel Width", Float) = 1
-		[Toggle(UNIT_ICON_BILINEAR)] _UseBilinear ("Use Bilinear", Float) = 0
 		[Space] _StencilComp ("Stencil Comparison", Float) = 8
 		_Stencil ("Stencil ID", Float) = 0
 		_StencilOp ("Stencil Operation", Float) = 0
@@ -27,17 +26,15 @@ Shader "CustomRP/UI/UI_UnitIcon" {
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_local _ UNITY_UI_ALPHACLIP
-			#pragma multi_compile_local _ UNIT_ICON_BILINEAR
 			float4x4 unity_ObjectToWorld;
 			float4x4 unity_MatrixVP;
 			float4 _MainTex_ST;
 			float4 _MainTex_TexelSize;
-			float4 _AlphaTex_TexelSize;
 			float _PalleteTexelWidth;
 			Texture2D<float4> _MainTex;
 			SamplerState sampler_MainTex;
 			Texture2D<float4> _AlphaTex;
-			SamplerState sampler_AlphaTex;
+			SamplerState sampler_PointClamp;
 			struct Attr { float4 pos : POSITION; float4 col : COLOR; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float2 uv1 : TEXCOORD1; };
 			struct Vary { float4 pos : SV_POSITION; float4 col : COLOR; float2 uv : TEXCOORD0; float2 pal : TEXCOORD1; float bright : TEXCOORD2; };
 			Vary vert(Attr i)
@@ -50,40 +47,18 @@ Shader "CustomRP/UI/UI_UnitIcon" {
 				o.bright = i.nrm.z > 0.0 ? i.nrm.z : 1.0;
 				return o;
 			}
-			float4 palette(float index, float2 pal)
-			{
-				float u = pal.x + (index + 0.5) * _AlphaTex_TexelSize.x;
-				float v = pal.y + 0.5 * _AlphaTex_TexelSize.y;
-				return _AlphaTex.SampleLevel(sampler_AlphaTex, float2(u, v), 0);
-			}
-			float4 fetch(int2 t, float2 pal)
-			{
-				uint w, h;
-				_MainTex.GetDimensions(w, h);
-				t = clamp(t, int2(0, 0), int2(w - 1, h - 1));
-				float4 idx = _MainTex.Load(int3(t, 0));
-				float4 c = palette(round(idx.r * 255.0), pal);
-				c.a *= idx.a;
-				return c;
-			}
 			float4 frag(Vary i) : SV_TARGET
 			{
 				uint w, h;
 				_MainTex.GetDimensions(w, h);
-				float2 size = float2(w, h);
-				float4 c;
-				#ifdef UNIT_ICON_BILINEAR
-				float2 p = i.uv * size - 0.5;
-				int2 t0 = (int2)floor(p);
-				float2 f = frac(p);
-				float4 a = lerp(fetch(t0, i.pal), fetch(t0 + int2(1, 0), i.pal), f.x);
-				float4 b = lerp(fetch(t0 + int2(0, 1), i.pal), fetch(t0 + int2(1, 1), i.pal), f.x);
-				c = lerp(a, b, f.y);
-				#else
-				c = fetch((int2)floor(i.uv * size), i.pal);
-				#endif
-				c.rgb *= i.bright;
-				c *= i.col;
+				int2 t = clamp((int2)floor(i.uv * float2(w, h)), int2(0, 0), int2(w - 1, h - 1));
+				float index = _MainTex.Load(int3(t, 0)).r;
+				float4 pal = _AlphaTex.SampleLevel(sampler_PointClamp, float2(index * _PalleteTexelWidth + i.pal.x, i.pal.y), 0);
+				float opaque = pal.a >= 1.0 ? 1.0 : 0.0;
+				float other = 1.0 - opaque;
+				float alpha = i.col.a * saturate((opaque + i.col.a * other) * pal.a);
+				float3 rgb = (opaque * pal.rgb * i.bright + i.col.rgb * other) * alpha;
+				float4 c = float4(rgb, alpha);
 				#ifdef UNITY_UI_ALPHACLIP
 				clip(c.a - 0.001);
 				#endif
