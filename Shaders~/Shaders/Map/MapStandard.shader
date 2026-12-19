@@ -54,6 +54,9 @@ Shader "CustomRP/Map/MapStandard" {
         TEXTURE2D(_EmissionMap);        SAMPLER(sampler_EmissionMap);
         TEXTURE2D(_DetailBumpMap);      SAMPLER(sampler_DetailBumpMap);
 
+        TEXTURE2D(_DecalOcclusionBuffer); SAMPLER(sampler_DecalOcclusionBuffer);
+        float4 __DecalOcclusionParams;
+
 
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
@@ -137,14 +140,22 @@ Shader "CustomRP/Map/MapStandard" {
 
 
             #if defined(_ALPHATEST_ON)
-                clip(baseMap.a - _Cutoff);
+                clip(baseMap.a * _BaseColor.a - _Cutoff);
+            #else
+                if (_AlphaClip > 0.5) clip(baseMap.a * _BaseColor.a - _Cutoff);
+            #endif
+
+            #if defined(_KEY_DITHER_ALPHA)
+                int2 px = int2(i.positionCS.xy) & 3;
+                float bayer = (px.y * 4 + px.x) * (1.0 / 16.0);
+                clip(_DitherAlphaValue - bayer);
             #endif
 
             float4 bumpRaw   = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv);
             float4 multiMap  = SAMPLE_TEXTURE2D(_MultiMap, sampler_MultiMap, i.uv);
 
 
-            float occlusion = multiMap.b;
+            float occlusion = 1.0;
 
 
             float3 N_geo = normalize(i.normalWS);
@@ -158,29 +169,35 @@ Shader "CustomRP/Map/MapStandard" {
             float3 V = SafeNormalize(GetWorldSpaceViewDir(i.positionWS));
 
             Light mainLight = GetMainLight(i.shadowCoord);
+            float mapShadow = mainLight.shadowAttenuation;
+            #if defined(SHADOWS_SHADOWMASK) && defined(LIGHTMAP_ON)
+                mapShadow = min(mapShadow, 1.0 + dot(SAMPLE_TEXTURE2D(unity_ShadowMask, samplerunity_Lightmap, i.lightmapUV) - 1.0, _MainLightOcclusionProbes));
+            #endif
             float3 L = SafeNormalize(mainLight.direction);
             float NdotL   = saturate(dot(N, L));
             float NdotL01 = dot(N, L) * 0.5 + 0.5;
             float NdotV   = saturate(dot(N, V));
 
 
-            // Decomp uses saturate(NdotL) * mainLightColor for the direct term;
-            // _ToonRamp in the actual game is a screen-space projection mask, not
-            // the diffuse curve. We sample _ToonRamp here only as an OPTIONAL tint
-            // multiplier — at NdotL01 → defaults to white (1.0) when unassigned, so
-            // it's a no-op for materials without a custom ramp.
-            float2 toonUV = float2(saturate(NdotL01 * occlusion), 0.5);
-            float toonRamp = SAMPLE_TEXTURE2D(_ToonRamp, sampler_ToonRamp, toonUV).x;
-
-            // Toon shadow: lift the dark side toward _ToonShadowRate when in shadow.
-            float shadowLift = NdotL;
+            float3 rampLit  = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(saturate(NdotL01), 0.0625), 0).rgb;
+            float3 rampDark = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(0.0, 0.0625), 0).rgb;
+            float toonT = 0.0;
             #if defined(_S_KEY_TOON_SHADOW)
-                shadowLift = lerp(_ToonShadowRate, NdotL, mainLight.shadowAttenuation);
-                shadowLift = max(NdotL, shadowLift);
+                toonT = (1.0 - mapShadow) * _ToonShadowRate;
             #endif
 
-
             float3 albedo = baseMap.rgb * _BaseColor.rgb;
+
+            float3 decalAO = float3(1, 1, 1);
+            if (__DecalOcclusionParams.y > 0.0)
+            {
+                float2 aoUV = i.positionCS.xy / _ScaledScreenParams.xy;
+                float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, aoUV, 0).r;
+                float3 lit = lerp(ao.xxx, float3(1, 1, 1), saturate(albedo * __DecalOcclusionParams.x));
+                decalAO = lerp(float3(1, 1, 1), lit, __DecalOcclusionParams.y);
+            }
+            float metallic = multiMap.g;
+            float roughness = multiMap.r;
 
 
             float3 rim = 0;
@@ -189,7 +206,7 @@ Shader "CustomRP/Map/MapStandard" {
                 {
                     float blend     = max(_RimLightBlend, 1e-5);
                     float rimEdge   = smoothstep(1.0 - blend, 1.0, 1.0 - NdotV) * _RimLightScale;
-                    float3 rimColor = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, NdotL01 * occlusion);
+                    float3 rimColor = dot(N, L) >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb;
                     rim = rimColor * rimEdge;
                 }
             #endif
@@ -198,59 +215,67 @@ Shader "CustomRP/Map/MapStandard" {
             float3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
 
 
-            float3 bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            float3 bakedGI;
             #if defined(LIGHTMAP_ON)
-                // Engage's shipped Volume profile uses a custom (PPv2-style) Tonemapping
-                // component that URP silently ignores, so HDR lightmap peaks come through
-                // raw and Bloom blows them out. Soft Reinhard squash compensates in editor.
-                // Costs nothing in-game where the game pipeline has its own tonemapper.
-                bakedGI = bakedGI / (1.0 + bakedGI);
+                {
+                    float4 lmc = SAMPLE_TEXTURE2D(unity_Lightmap, samplerunity_Lightmap, i.lightmapUV);
+                    bakedGI = lmc.rgb / max(lmc.a, 0.01);
+                    #if defined(DIRLIGHTMAP_COMBINED)
+                        float4 lmd = SAMPLE_TEXTURE2D(unity_LightmapInd, samplerunity_Lightmap, i.lightmapUV);
+                        bakedGI *= (dot(N, lmd.xyz - 0.5) + 0.5) / max(lmd.w, 1e-4);
+                    #endif
+                }
             #else
+                bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            #endif
+            #if !defined(LIGHTMAP_ON)
                 bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
             #endif
 
 
-            // PBR-style specular from the reflection probe (unity_SpecCube0). Roughness
-            // from multiMap.r, metallic from multiMap.g - matches the game's MultiMap
-            // channel layout (R=Rough G=Metal B=AO A=FaceMask). Schlick fresnel + roughness-
-            // driven mip selection approximates the game's GGX BRDF for indirect specular
-            // and gives stone surfaces their sheen / gold trim its glint. The direct-light
-            // GGX lobe (sharp sun highlight) is intentionally omitted - it relies on the
-            // game's custom screen-space projection systems we can't reproduce in URP.
+            float  omr = 0.96 * (1.0 - metallic);
+            float3 F0  = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+            float  rough = max(roughness * roughness, 0.0078125);
+            float3 directLight = NdotL * mapShadow * mainLight.color;
             float3 specular = float3(0, 0, 0);
             #if !defined(_S_KEY_MAP_SKIP_SPECULAR)
-                float roughness   = multiMap.r;
-                float metallic    = multiMap.g;
-                float smoothness  = 1.0 - roughness;
                 float3 R          = reflect(-V, N);
                 float mipLevel    = PerceptualRoughnessToMipmapLevel(roughness);
                 float4 probeRaw   = SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, R, mipLevel);
                 float3 probeColor = DecodeHDREnvironment(probeRaw, unity_SpecCube0_HDR);
-                float3 F0         = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
-                float3 F          = F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0);
-                specular          = probeColor * F * smoothness * occlusion;
-                // No strict energy conservation - Engage's stylized renderer keeps the
-                // full diffuse term on metals so albedo color stays visible (chest cloth,
-                // gold trim). The specular reflection layers on top instead of replacing.
+                float grazing     = saturate(1.0 - roughness + 1.0 - omr);
+                float fres        = pow(1.0 - NdotV, 4.0);
+                specular = probeColor * (1.0 / (rough * rough + 1.0)) * lerp(F0, grazing.xxx, fres) * occlusion;
+                float3 H = SafeNormalize(L + V);
+                float NoH = saturate(dot(N, H));
+                float LoH = saturate(dot(L, H));
+                float d = NoH * NoH * (rough * rough - 1.0) + 1.00001;
+                float spec = rough * rough / (d * d * max(0.1, LoH * LoH) * (rough * 4.0 + 2.0)) - 6.1e-5;
+                specular += F0 * min(max(spec, 0.0), 100.0) * directLight;
             #endif
 
+            float3 addLight = float3(0, 0, 0);
+            uint addCount = GetAdditionalLightsCount();
+            for (uint li = 0u; li < addCount; li++)
+            {
+                Light al = GetAdditionalLight(li, i.positionWS);
+                float3 rad = al.color * (al.distanceAttenuation * saturate(dot(N, al.direction)));
+                addLight += rad;
+                #if !defined(_S_KEY_MAP_SKIP_SPECULAR)
+                    float3 aH = SafeNormalize(al.direction + V);
+                    float aNoH = saturate(dot(N, aH));
+                    float aLoH = saturate(dot(al.direction, aH));
+                    float ad = aNoH * aNoH * (rough * rough - 1.0) + 1.00001;
+                    float aSpec = rough * rough / (ad * ad * max(0.1, aLoH * aLoH) * (rough * 4.0 + 2.0)) - 6.1e-5;
+                    specular += F0 * min(max(aSpec, 0.0), 100.0) * rad;
+                #endif
+            }
 
-            // Lightmap-trusted compose. The lightmap already carries baked direct +
-            // indirect (Engage's Mixed-mode directionals fold the directional's direct
-            // into the bake). To get bump-influenced shading without leaking realtime
-            // sun into baked-shadow areas, gate the realtime direct by the lightmap's
-            // local luminance - the bake itself decides where light should reach.
-            // Without this gate, indoor and shadowed regions look uniformly sun-lit and
-            // the contrast between lit and unlit collapses.
-            float3 directLight = shadowLift * toonRamp * mainLight.color;
-            #if defined(LIGHTMAP_ON)
-                float lightmapLumi = dot(bakedGI, float3(0.299, 0.587, 0.114));
-                float directGate   = saturate(lightmapLumi * 3.0);
-                float3 lighting    = (bakedGI + directLight * 0.3 * directGate) * occlusion;
-            #else
-                float3 lighting = (directLight + bakedGI) * occlusion;
-            #endif
-            float3 finalColor  = rim + albedo * lighting + specular + emission;
+            float3 diffuseLight = bakedGI * occlusion * decalAO + directLight + addLight;
+            float3 diffuse = albedo * omr * diffuseLight;
+            float3 rampDiffuse = albedo * lerp(rampLit, rampDark, toonT);
+            diffuse = lerp(diffuse, rampDiffuse, _Standard_To_Ramp);
+            float3 finalColor  = diffuse + specular + rim + emission;
 
             #if defined(_S_KEY_MASK_COLOR)
                 float faceMask = multiMap.a;
@@ -265,7 +290,16 @@ Shader "CustomRP/Map/MapStandard" {
                 finalColor = MixFog(finalColor, i.fogFactor);
             #endif
 
-            return float4(finalColor, baseMap.a * _BaseColor.a);
+            float outA = baseMap.a * _BaseColor.a;
+            if (_Surface > 0.5)
+            {
+                clip(outA - 0.002);
+                if (any(isnan(finalColor)) || any(isinf(finalColor))) finalColor = 0;
+            }
+            #if defined(_ALPHAPREMULTIPLY_ON)
+                finalColor *= outA;
+            #endif
+            return float4(finalColor, outA);
         }
         ENDHLSL
 
@@ -273,11 +307,14 @@ Shader "CustomRP/Map/MapStandard" {
         {
             Name "Forward"
             Tags { "LightMode" = "UniversalForward" }
+            Blend [_SrcBlend] [_DstBlend]
             Cull [_Cull]
             ZWrite [_ZWrite]
 
             HLSLPROGRAM
             #pragma shader_feature _ _ALPHATEST_ON
+            #pragma shader_feature _ _ALPHAPREMULTIPLY_ON
+            #pragma shader_feature _ _KEY_DITHER_ALPHA
             #pragma shader_feature _ _S_KEY_RIM_LIGHT
             #pragma shader_feature _ _S_KEY_TOON_SHADOW
             #pragma shader_feature _ _S_KEY_DETAIL
@@ -286,11 +323,10 @@ Shader "CustomRP/Map/MapStandard" {
             #pragma shader_feature _ _S_KEY_MAP_SKIP_SPECULAR
             #pragma shader_feature _ _S_KEY_SKIP_FOG
             #pragma shader_feature _ _EMISSION
-            #pragma multi_compile_fog
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ FOG_LINEAR
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ SHADOWS_SHADOWMASK
             #pragma multi_compile _ _SHADOWS_SOFT
-            #pragma multi_compile _ LOD_FADE_CROSSFADE
 
 
             #pragma multi_compile _ LIGHTMAP_ON
@@ -339,7 +375,7 @@ Shader "CustomRP/Map/MapStandard" {
         {
             Name "DepthOnly"
             Tags { "LightMode" = "DepthOnly" }
-            ZWrite On
+            ZWrite [_ZWrite]
             ColorMask 0
             Cull [_Cull]
 
@@ -359,6 +395,7 @@ Shader "CustomRP/Map/MapStandard" {
             }
             half4 depthFrag(DepthV2F i) : SV_TARGET
             {
+                clip(_ZWrite - 0.5);
                 #if defined(_ALPHATEST_ON)
                     float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a * _BaseColor.a;
                     clip(a - _Cutoff);
@@ -373,7 +410,7 @@ Shader "CustomRP/Map/MapStandard" {
         {
             Name "DepthNormals"
             Tags { "LightMode" = "DepthNormals" }
-            ZWrite On
+            ZWrite [_ZWrite]
             Cull [_Cull]
 
             HLSLPROGRAM
@@ -398,6 +435,7 @@ Shader "CustomRP/Map/MapStandard" {
             }
             half4 dnFrag(DnVaryings i) : SV_TARGET
             {
+                clip(_ZWrite - 0.5);
                 #if defined(_ALPHATEST_ON)
                     float a = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv).a * _BaseColor.a;
                     clip(a - _Cutoff);

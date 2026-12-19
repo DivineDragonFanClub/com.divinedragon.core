@@ -12,7 +12,10 @@ Shader "CustomRP/MapUI/MapUI_2dUnitUI" {
 	}
 	//DummyShaderTextExporter
 	SubShader{
-		Tags { "RenderType"="Opaque" }
+		Tags { "RenderType"="Transparent" "Queue"="Transparent" "IgnoreProjector"="True" }
+		Blend SrcAlpha OneMinusSrcAlpha
+		ZWrite Off
+		Cull Off
 		LOD 200
 
 		Pass

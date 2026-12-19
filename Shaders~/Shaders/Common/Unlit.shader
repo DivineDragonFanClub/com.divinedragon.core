@@ -19,58 +19,60 @@ Shader "CustomRP/Unlit" {
 		[HideInInspector] _Color ("Base Color", Vector) = (0.5,0.5,0.5,1)
 		[HideInInspector] _SampleGI ("SampleGI", Float) = 0
 	}
-	//DummyShaderTextExporter
 	SubShader{
-		Tags { "RenderType"="Opaque" }
-		LOD 200
-
+		Tags { "RenderType"="Opaque" "Queue"="Geometry" }
+		LOD 100
 		Pass
 		{
+			Tags { "LightMode"="UniversalForward" }
+			Blend [_SrcBlend] [_DstBlend]
+			ZWrite [_ZWrite]
+			Cull [_Cull]
 			HLSLPROGRAM
 			#pragma vertex vert
 			#pragma fragment frag
-
+			#pragma shader_feature_local _ALPHATEST_ON
+			#pragma shader_feature_local _EMISSION
+			#pragma shader_feature_local _S_KEY_MUL_VERTEX_COLOR
 			float4x4 unity_ObjectToWorld;
 			float4x4 unity_MatrixVP;
-			float4 _MainTex_ST;
-
-			struct Vertex_Stage_Input
+			float4 _BaseMap_ST;
+			float4 _BaseColor;
+			float4 _EmissionColor;
+			float _Cutoff;
+			float _AlphaClip;
+			Texture2D<float4> _BaseMap;
+			SamplerState sampler_BaseMap;
+			Texture2D<float4> _EmissionMap;
+			SamplerState sampler_EmissionMap;
+			struct Attr { float4 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD0; };
+			struct Vary { float4 pos : SV_POSITION; float4 col : COLOR; float2 uv : TEXCOORD0; };
+			Vary vert(Attr i)
 			{
-				float4 pos : POSITION;
-				float2 uv : TEXCOORD0;
-			};
-
-			struct Vertex_Stage_Output
-			{
-				float2 uv : TEXCOORD0;
-				float4 pos : SV_POSITION;
-			};
-
-			Vertex_Stage_Output vert(Vertex_Stage_Input input)
-			{
-				Vertex_Stage_Output output;
-				output.uv = (input.uv.xy * _MainTex_ST.xy) + _MainTex_ST.zw;
-				output.pos = mul(unity_MatrixVP, mul(unity_ObjectToWorld, input.pos));
-				return output;
+				Vary o;
+				o.pos = mul(unity_MatrixVP, mul(unity_ObjectToWorld, i.pos));
+				o.col = i.col;
+				o.uv = i.uv * _BaseMap_ST.xy + _BaseMap_ST.zw;
+				return o;
 			}
-
-			Texture2D<float4> _MainTex;
-			SamplerState sampler_MainTex;
-			float4 _Color;
-
-			struct Fragment_Stage_Input
+			float4 frag(Vary i) : SV_TARGET
 			{
-				float2 uv : TEXCOORD0;
-			};
-
-			float4 frag(Fragment_Stage_Input input) : SV_TARGET
-			{
-				return _MainTex.Sample(sampler_MainTex, input.uv.xy) * _Color;
+				float4 c = _BaseMap.Sample(sampler_BaseMap, i.uv) * _BaseColor;
+				#if defined(_S_KEY_MUL_VERTEX_COLOR)
+					c *= i.col;
+				#endif
+				#if defined(_ALPHATEST_ON)
+					clip(c.a - _Cutoff);
+				#else
+					if (_AlphaClip > 0.5) clip(c.a - _Cutoff);
+				#endif
+				#if defined(_EMISSION)
+					c.rgb += _EmissionMap.Sample(sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
+				#endif
+				return c;
 			}
-
 			ENDHLSL
 		}
 	}
 	Fallback "Hidden/Universal Render Pipeline/FallbackError"
-	//CustomEditor "UnityEditor.CustomRP.UnlitShaderGUI"
 }

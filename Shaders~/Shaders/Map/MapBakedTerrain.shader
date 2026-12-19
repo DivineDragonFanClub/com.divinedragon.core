@@ -148,6 +148,10 @@ Shader "CustomRP/Map/MapBakedTerrain" {
 
 
             Light mainLight = GetMainLight(i.shadowCoord);
+            float mapShadow = mainLight.shadowAttenuation;
+            #if defined(SHADOWS_SHADOWMASK) && defined(LIGHTMAP_ON)
+                mapShadow = min(mapShadow, 1.0 + dot(SAMPLE_TEXTURE2D(unity_ShadowMask, samplerunity_Lightmap, i.lightmapUV) - 1.0, _MainLightOcclusionProbes));
+            #endif
             float3 L = SafeNormalize(mainLight.direction);
             float NdotL01 = dot(N, L) * 0.5 + 0.5;
 
@@ -173,23 +177,27 @@ Shader "CustomRP/Map/MapBakedTerrain" {
             #endif
 
 
-            float3 bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            float3 bakedGI;
             #if defined(LIGHTMAP_ON)
-                // Reinhard soft-clamp - PPv2-style Tonemapping in the shipped Volume is a
-                // no-op in URP; this keeps HDR lightmap peaks from blowing out under Bloom.
-                bakedGI = bakedGI / (1.0 + bakedGI);
+                {
+                    float4 lmc = SAMPLE_TEXTURE2D(unity_Lightmap, samplerunity_Lightmap, i.lightmapUV);
+                    bakedGI = lmc.rgb / max(lmc.a, 0.01);
+                    #if defined(DIRLIGHTMAP_COMBINED)
+                        float4 lmd = SAMPLE_TEXTURE2D(unity_LightmapInd, samplerunity_Lightmap, i.lightmapUV);
+                        bakedGI *= (dot(N, lmd.xyz - 0.5) + 0.5) / max(lmd.w, 1e-4);
+                    #endif
+                }
             #else
+                bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            #endif
+            #if !defined(LIGHTMAP_ON)
                 bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
             #endif
 
 
-            // Lightmap-trusted compose. The realtime direct contribution is gated by the
-            // lightmap's luminance so it doesn't leak sun into baked-shadow regions.
-            float3 directLight = toonRamp * mainLight.color;
+            float3 directLight = toonRamp * mainLight.color * mapShadow;
             #if defined(LIGHTMAP_ON)
-                float lightmapLumi = dot(bakedGI, float3(0.299, 0.587, 0.114));
-                float directGate   = saturate(lightmapLumi * 3.0);
-                float3 lighting    = bakedGI + directLight * 0.3 * directGate;
+                float3 lighting    = bakedGI + directLight;
             #else
                 float3 lighting = directLight + bakedGI;
             #endif
@@ -216,11 +224,10 @@ Shader "CustomRP/Map/MapBakedTerrain" {
             #pragma shader_feature _ _S_KEY_RIM_LIGHT
             #pragma shader_feature _ _S_KEY_ROUGHNESS
             #pragma shader_feature _ _S_KEY_MAP_SKIP_SPECULAR
-            #pragma multi_compile_fog
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ FOG_LINEAR
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ SHADOWS_SHADOWMASK
             #pragma multi_compile _ _SHADOWS_SOFT
-            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile _ LIGHTMAP_ON
             #pragma multi_compile _ DIRLIGHTMAP_COMBINED
             #pragma vertex vert

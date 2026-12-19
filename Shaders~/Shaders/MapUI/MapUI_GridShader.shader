@@ -5,7 +5,10 @@ Shader "CustomRP/MapUI/MapUI_GridShader" {
 	}
 	//DummyShaderTextExporter
 	SubShader{
-		Tags { "RenderType"="Opaque" }
+		Tags { "RenderType"="Transparent" "Queue"="Transparent" "IgnoreProjector"="True" }
+		Blend SrcAlpha OneMinusSrcAlpha
+		ZWrite Off
+		Cull Off
 		LOD 200
 
 		Pass
@@ -38,6 +41,7 @@ Shader "CustomRP/MapUI/MapUI_GridShader" {
 				return output;
 			}
 
+			float4 _MainColor;
 			Texture2D<float4> _MainTex;
 			SamplerState sampler_MainTex;
 
@@ -48,7 +52,7 @@ Shader "CustomRP/MapUI/MapUI_GridShader" {
 
 			float4 frag(Fragment_Stage_Input input) : SV_TARGET
 			{
-				return _MainTex.Sample(sampler_MainTex, input.uv.xy);
+				return _MainTex.Sample(sampler_MainTex, input.uv.xy) * _MainColor;
 			}
 
 			ENDHLSL

@@ -26,6 +26,7 @@ Shader "CustomRP/Chara/CharaTrans" {
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
@@ -115,7 +116,7 @@ Shader "CustomRP/Chara/CharaTrans" {
             real3 normalDirWS = normalize(mul(TBN, normalDirTS));
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
             real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
-            Light mainLight = GetMainLight();
+            Light mainLight = GetCharaLight();
             real3 lightDirWS = normalize(mainLight.direction);
             real3 halfDirWS = normalize(viewDirWS + lightDirWS);
 

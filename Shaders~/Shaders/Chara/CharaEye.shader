@@ -53,6 +53,7 @@ Shader "CustomRP/Chara/CharaEye"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
@@ -152,7 +153,7 @@ Shader "CustomRP/Chara/CharaEye"
             real2 positionPixel = i.positionCS.xy;
             
             // 向量准备
-            Light mainLight = GetMainLight();
+            Light mainLight = GetCharaLight();
 
             // 设置眼睛闪烁UV缩放中心点
             real2 decalCenter1 = real2(_DecalCenterX1, _DecalCenterY1);

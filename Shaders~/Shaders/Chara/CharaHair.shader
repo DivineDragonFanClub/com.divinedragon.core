@@ -40,6 +40,7 @@ Shader "CustomRP/Chara/CharaHair"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
@@ -55,6 +56,7 @@ Shader "CustomRP/Chara/CharaHair"
         CBUFFER_START(UnityPerMaterial)
         uniform real4 _BaseColor;
         uniform real4 _GradationColor;
+        uniform real4 _EmissionColor;
         uniform real _OcclusionIntensity;
         uniform real4 _AngelRingColor;
         uniform real4 _AngelRingMap_ST;
@@ -123,7 +125,7 @@ Shader "CustomRP/Chara/CharaHair"
             real3 normalDirWS = normalize(i.normalDirWS);
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
             real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
-            Light mainLight = GetMainLight();
+            Light mainLight = GetCharaLight();
             real3 lightDirWS = normalize(mainLight.direction);
 
             // 向量计算
@@ -153,6 +155,10 @@ Shader "CustomRP/Chara/CharaHair"
             // 最终混合
             real3 finalColor = (angleRing + lerp(_BaseColor.rgb, (_BaseColor.rgb * _GradationColor.rgb), i.color.g) ) * toonRamp + rimLight;
             finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.4);  // 受灯光影响因子
+
+            #if defined(_EMISSION)
+                finalColor += _EmissionColor.rgb;
+            #endif
 
             // finalColor = multiMap.r;
 
@@ -197,6 +203,7 @@ Shader "CustomRP/Chara/CharaHair"
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
             #pragma multi_compile _ _SHADOWS_SOFT
+            #pragma shader_feature_local _EMISSION
 
             #pragma vertex vert
             #pragma fragment frag

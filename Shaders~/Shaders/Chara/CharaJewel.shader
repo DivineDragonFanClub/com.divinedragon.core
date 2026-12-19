@@ -92,11 +92,13 @@ Shader "CustomRP/Chara/CharaJewel" {
 		real4 frag(VertexOutput i):SV_TARGET
 		{
 			real4 m4 = mul(UNITY_MATRIX_V, float4(i.normalDirWS.x, i.normalDirWS.y, i.normalDirWS.z, 0));
-			real2 matcapUV = real2(m4.x, m4.y) * 0.5 +real2(0.5, 0.5);
-			real4 matcap1 = SAMPLE_TEXTURE2D(_Matcap1, sampler_LinearRepeat, matcapUV * _Matcap1Scale);
-			real4 matcap2 = SAMPLE_TEXTURE2D(_Matcap2, sampler_LinearRepeat, matcapUV * _Matcap2Scale);
+			real2 matcapUV = real2(m4.x, m4.y) * 0.5 + real2(0.5, 0.5);
+			real4 matcap1 = SAMPLE_TEXTURE2D(_Matcap1, sampler_LinearRepeat, (matcapUV - 0.5) * _Matcap1Scale + 0.5);
+			real4 matcap2 = SAMPLE_TEXTURE2D(_Matcap2, sampler_LinearRepeat, (matcapUV - 0.5) * _Matcap2Scale + 0.5);
 
-			return real4(_BaseColor + matcap1 + matcap2);
+			real3 body = _BaseColor.rgb * 0.45;
+			real3 shine = (matcap1.rgb * _Matcap1Scale + matcap2.rgb * _Matcap2Scale) * 0.5;
+			return real4(saturate(body + _BaseColor.rgb * shine + _EmissionColor.rgb), 1);
 		}
 		ENDHLSL
 

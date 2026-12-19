@@ -12,57 +12,49 @@ Shader "CustomRP/UI/UI_Default" {
 		[Toggle(UNITY_UI_ALPHACLIP)] _UseUIAlphaClip ("Use Alpha Clip", Float) = 0
 		[HideInInspector] _DstBlend ("__dst", Float) = 10
 	}
-	//DummyShaderTextExporter
-	SubShader{
-		Tags { "RenderType"="Opaque" }
-		LOD 200
-
+	SubShader {
+		Tags { "RenderType" = "Transparent" "Queue" = "Transparent" "IgnoreProjector" = "True" "CanUseSpriteAtlas" = "True" }
+		Stencil { Ref [_Stencil] Comp [_StencilComp] Pass [_StencilOp] ReadMask [_StencilReadMask] WriteMask [_StencilWriteMask] }
+		Cull Off
+		Lighting Off
+		ZWrite Off
+		ZTest Always
+		Blend SrcAlpha [_DstBlend]
+		ColorMask [_ColorMask]
 		Pass
 		{
 			HLSLPROGRAM
 			#pragma vertex vert
 			#pragma fragment frag
-
+			#pragma multi_compile_local _ UNITY_UI_ALPHACLIP
 			float4x4 unity_ObjectToWorld;
 			float4x4 unity_MatrixVP;
 			float4 _MainTex_ST;
-
-			struct Vertex_Stage_Input
-			{
-				float4 pos : POSITION;
-				float2 uv : TEXCOORD0;
-			};
-
-			struct Vertex_Stage_Output
-			{
-				float2 uv : TEXCOORD0;
-				float4 pos : SV_POSITION;
-			};
-
-			Vertex_Stage_Output vert(Vertex_Stage_Input input)
-			{
-				Vertex_Stage_Output output;
-				output.uv = (input.uv.xy * _MainTex_ST.xy) + _MainTex_ST.zw;
-				output.pos = mul(unity_MatrixVP, mul(unity_ObjectToWorld, input.pos));
-				return output;
-			}
-
+			float4 _Color;
+			float _Strength;
 			Texture2D<float4> _MainTex;
 			SamplerState sampler_MainTex;
-			float4 _Color;
-
-			struct Fragment_Stage_Input
+			struct Attr { float4 pos : POSITION; float4 col : COLOR; float2 uv : TEXCOORD0; };
+			struct Vary { float4 pos : SV_POSITION; float4 col : COLOR; float2 uv : TEXCOORD0; };
+			Vary vert(Attr i)
 			{
-				float2 uv : TEXCOORD0;
-			};
-
-			float4 frag(Fragment_Stage_Input input) : SV_TARGET
-			{
-				return _MainTex.Sample(sampler_MainTex, input.uv.xy) * _Color;
+				Vary o;
+				o.pos = mul(unity_MatrixVP, mul(unity_ObjectToWorld, i.pos));
+				o.col = i.col;
+				o.uv = i.uv * _MainTex_ST.xy + _MainTex_ST.zw;
+				return o;
 			}
-
+			float4 frag(Vary i) : SV_TARGET
+			{
+				float4 c = _MainTex.Sample(sampler_MainTex, i.uv) * i.col * _Color;
+				c.rgb *= _Strength;
+				#ifdef UNITY_UI_ALPHACLIP
+				clip(c.a - 0.001);
+				#endif
+				return c;
+			}
 			ENDHLSL
 		}
 	}
-	//CustomEditor "UnityEditor.CustomRP.UI_DefaultShaderGUI"
+	Fallback "Hidden/Universal Render Pipeline/FallbackError"
 }

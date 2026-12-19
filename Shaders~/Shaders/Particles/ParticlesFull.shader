@@ -74,13 +74,17 @@ Shader "CustomRP/Particles/ParticlesFull" {
             #pragma fragment frag
 
             #pragma multi_compile_instancing
-            #pragma multi_compile _ PROCEDURAL_INSTANCING_ON
 
             #pragma shader_feature_local TEX0_OP_NONE TEX0_OP_ADD
             #pragma shader_feature_local TEX1_OP_NONE TEX1_OP_ADD TEX1_OP_MUL
+            #pragma shader_feature_local _ TEX0_UV_GRID
+            #pragma shader_feature_local _ TEX1_UV_GRID
+            #pragma shader_feature_local _ USE_SOFTPARTICLE
+            #pragma shader_feature_local _ USE_ALPHACRUNCH
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _GameColor;
@@ -128,6 +132,8 @@ Shader "CustomRP/Particles/ParticlesFull" {
             TEXTURE2D(_Texture0); SAMPLER(sampler_Texture0);
             TEXTURE2D(_Texture1); SAMPLER(sampler_Texture1);
 
+            float4 _CameraDepthTexture_TexelSize;
+
             struct Attributes
             {
                 float4 vertex    : POSITION;
@@ -143,6 +149,7 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 half4  color     : COLOR;
                 float4 texcoord0 : TEXCOORD0;
                 float4 texcoord1 : TEXCOORD1;
+                float4 extra     : TEXCOORD2;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -156,24 +163,51 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 OUT.color = IN.color * _GameColor * _EnvColor;
                 OUT.texcoord0 = float4(IN.texcoord0.xy, IN.texcoord0.z + _MiscValue.w, IN.texcoord0.w);
                 OUT.texcoord1 = IN.texcoord1;
+                OUT.extra = float4(OUT.vertex.w, 0, 0, 0);
+                #if defined(USE_ALPHACRUNCH)
+                    float acAge = OUT.texcoord0.z;
+                    float4 acP = acAge >= _AC_Params0.w ? _AC_Params1 : _AC_Params0;
+                    float acDen = acP.w - acP.z;
+                    float acK = abs(acDen) > 1e-5 ? saturate((acAge - acP.z) / acDen) : step(acP.z, acAge);
+                    OUT.extra.y = (lerp(acP.x, acP.y, acK) - 0.5) * 1.002 + 0.5;
+                #endif
                 return OUT;
+            }
+
+            float2 GridUV(float2 uv, float4 grid, float age)
+            {
+                float cols = max(grid.x, 1.0);
+                float rows = max(grid.y, 1.0);
+                float count = max(grid.w - grid.z + 1.0, 1.0);
+                float frame = grid.z + min(floor(saturate(age) * count), count - 1.0);
+                frame = min(frame, cols * rows - 1.0);
+                float col = fmod(frame, cols);
+                float row = floor(frame / cols);
+                return (uv + float2(col, rows - 1.0 - row)) / float2(cols, rows);
             }
 
             float4 SampleStage(
                 Texture2D tex, SamplerState samp, float4 stST,
-                float2 baseUV, float4 uvFlip, float4 uvClamp,
-                float power, half4 vertCol)
+                float2 baseUV, float age, float4 uvFlip, float4 uvClamp, float4 uvScroll,
+                bool useGrid, float4 uvGrid, float power)
             {
                 float2 uv = baseUV;
                 if (uvFlip.w > 0.0) uv = float2(baseUV.y, -baseUV.x);
+                if (useGrid) uv = GridUV(uv, uvGrid, age);
                 uv = uv * stST.xy + stST.zw;
+
+                float scrollDen = uvScroll.w - uvScroll.z;
+                float scrollK = abs(scrollDen) > 1e-5 ? saturate((age - uvScroll.z) / scrollDen) : step(uvScroll.z, age);
+                uv += uvScroll.xy * scrollK;
+
+                uv = lerp(uv, saturate(uv), uvClamp.xy);
 
                 float4 t = SAMPLE_TEXTURE2D(tex, samp, uv);
                 t = exp2(log2(max(t, 1e-6)) * power);
 
                 float3 maskedRGB = lerp(t.rgb, float3(1, 1, 1), uvClamp.z);
                 float  alpha     = lerp(t.a,   t.r,             uvClamp.z);
-                return float4(maskedRGB * vertCol.rgb, alpha * vertCol.a);
+                return float4(maskedRGB, alpha);
             }
 
             float4 frag(Varyings IN) : SV_Target
@@ -186,8 +220,13 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 #else
                     float4 tex0 = SampleStage(
                         _Texture0, sampler_Texture0, _Texture0_ST,
-                        IN.texcoord0.xy, _UVFlip0, _UVClamp0,
-                        _Power0.x, vertCol);
+                        IN.texcoord0.xy, IN.texcoord0.z, _UVFlip0, _UVClamp0, _UVScroll0,
+                        #if defined(TEX0_UV_GRID)
+                            true,
+                        #else
+                            false,
+                        #endif
+                        _UVGrid0, _Power0.x);
                 #endif
 
                 #if defined(TEX1_OP_NONE)
@@ -195,8 +234,13 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 #else
                     float4 tex1 = SampleStage(
                         _Texture1, sampler_Texture1, _Texture1_ST,
-                        IN.texcoord0.xy, _UVFlip1, _UVClamp1,
-                        _Power1.x, vertCol);
+                        IN.texcoord0.xy, IN.texcoord0.z, _UVFlip1, _UVClamp1, _UVScroll1,
+                        #if defined(TEX1_UV_GRID)
+                            true,
+                        #else
+                            false,
+                        #endif
+                        _UVGrid1, _Power1.x);
                 #endif
 
                 #if defined(TEX0_OP_ADD)
@@ -212,6 +256,28 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 #endif
 
                 tex.rgb *= _LuminanceScale.x;
+                tex.w = saturate(tex.w);
+                float fadeA = 1.0;
+
+                #if defined(USE_ALPHACRUNCH)
+                    fadeA *= saturate((tex.w - (IN.extra.y - _AC_Params2.z)) / max(2.0 * _AC_Params2.z, 1e-4));
+                #endif
+
+                #if defined(USE_SOFTPARTICLE)
+                    if (_CameraDepthTexture_TexelSize.z > 1.5)
+                    {
+                        float2 suv = IN.vertex.xy / _ScaledScreenParams.xy;
+                        float sceneEye = LinearEyeDepth(SampleSceneDepth(suv), _ZBufferParams);
+                        fadeA *= saturate((sceneEye - IN.extra.x) * _EdgeFade_SoftPtcl.z);
+                    }
+                #else
+                    if (_EdgeFade_SoftPtcl.z < 0.99) fadeA *= 1.0 - smoothstep(_EdgeFade_SoftPtcl.y, max(_EdgeFade_SoftPtcl.z, _EdgeFade_SoftPtcl.y + 1e-4), length(IN.texcoord0.xy - 0.5));
+                #endif
+
+                tex.w *= fadeA;
+                #if !defined(TEX0_OP_NONE)
+                    tex *= vertCol;
+                #endif
                 tex.w = saturate(tex.w);
                 return tex;
             }

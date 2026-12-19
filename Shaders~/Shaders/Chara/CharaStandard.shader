@@ -13,7 +13,7 @@ Shader "CustomRP/Chara/CharaStandard"
         _ToonShadowColor ("Toon Shadow Color", Color) = (1, 1, 1, 1)
         _Makeup ("Makeup", Range(0, 1)) = 0
         _OcclusionIntensity ("Occlusion Intensity", Range(0, 1)) = 0.5
-        _EmissionMap ("Emission Map", 2D) = "white" { }
+        _EmissionMap ("Emission Map", 2D) = "black" { }
         [HDR] _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
 
         _OutlineColor ("Outline Color", Color) = (0.294, 0.243, 0.243, 1)
@@ -30,10 +30,18 @@ Shader "CustomRP/Chara/CharaStandard"
         _RimLightScale ("Rim Light Scale", Range(0, 1)) = 0.45
 
         [Toggle(_S_KEY_COLOR_CHANGE_MASK)] _S_Key_ColorChangeMask ("Color Change Mask", Float) = 0
-        _ColorChangeMask100 ("Mask 1.0",  Color) = (0.180, 0.278, 0.431, 1)
-        _ColorChangeMask075 ("Mask 0.75", Color) = (0.094, 0.416, 0.529, 1)
-        _ColorChangeMask050 ("Mask 0.5",  Color) = (0.192, 0.227, 0.286, 1)
-        _ColorChangeMask025 ("Mask 0.25", Color) = (0.588, 0.588, 0.588, 1)
+        _MaskColor100 ("Mask 1.0",  Color) = (1, 1, 1, 1)
+        _MaskColor075 ("Mask 0.75", Color) = (1, 1, 1, 1)
+        _MaskColor050 ("Mask 0.5",  Color) = (1, 1, 1, 1)
+        _MaskColor025 ("Mask 0.25", Color) = (1, 1, 1, 1)
+        _MaskColorCloth ("Mask Cloth", Color) = (1, 1, 1, 1)
+        _MaskColorLeather ("Mask Leather", Color) = (1, 1, 1, 1)
+        _MaskColorMetal ("Mask Metal", Color) = (1, 1, 1, 1)
+        _MaskColorMetalNon ("Mask Metal Non", Color) = (1, 1, 1, 1)
+        _ColorChangeMask100 ("Game Mask 1.0",  Vector) = (-1, -1, -1, -1)
+        _ColorChangeMask075 ("Game Mask 0.75", Vector) = (-1, -1, -1, -1)
+        _ColorChangeMask050 ("Game Mask 0.5",  Vector) = (-1, -1, -1, -1)
+        _ColorChangeMask025 ("Game Mask 0.25", Vector) = (-1, -1, -1, -1)
 
         _LightColorToWhite ("Light Color To White", Range(0, 1)) = 0
         _LightShadowToWhite ("Light Shadow To White", Range(0, 1)) = 0
@@ -68,6 +76,7 @@ Shader "CustomRP/Chara/CharaStandard"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
         TEXTURE2D(_BaseMap);            SAMPLER(sampler_BaseMap);
@@ -100,6 +109,14 @@ Shader "CustomRP/Chara/CharaStandard"
             float4 _OutlineColor;
             float4 _RimLightColorLight;
             float4 _RimLightColorShadow;
+            float4 _MaskColor100;
+            float4 _MaskColor075;
+            float4 _MaskColor050;
+            float4 _MaskColor025;
+            float4 _MaskColorCloth;
+            float4 _MaskColorLeather;
+            float4 _MaskColorMetal;
+            float4 _MaskColorMetalNon;
             float4 _ColorChangeMask100;
             float4 _ColorChangeMask075;
             float4 _ColorChangeMask050;
@@ -238,57 +255,70 @@ Shader "CustomRP/Chara/CharaStandard"
                     float3 N = N_geo;
                 #endif
 
-                Light mainLight = GetMainLight(i.shadowCoord);
+                Light mainLight = GetCharaLight(i.shadowCoord);
                 float3 L = SafeNormalize(mainLight.direction);
-                float3 H = SafeNormalize(V + L);
 
-                float NdotL01 = dot(N, L) * 0.5 + 0.5;
+                float NdotLraw = dot(N, L);
+                float NdotL01  = NdotLraw * 0.5 + 0.5;
 
-                float NdotV   = saturate(dot(N_geo, V));
-                float NdotH   = saturate(dot(N, H));
+                float NdotV   = saturate(dot(N, V));
 
+                float rampU = saturate(occlusion + NdotL01 - 1.0);
+                float3 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(rampU, 0.625), 0).rgb;
 
-                float2 toonUV = float2(saturate(NdotL01 * occlusion), 0.5);
-                float4 toonRamp = SAMPLE_TEXTURE2D(_ToonRamp, sampler_ToonRamp, toonUV) * _ToonShadowColor;
+                toonRamp *= lerp(_ToonShadowColor.rgb, float3(1, 1, 1), saturate((rampU - 0.4375) * 8.0));
 
+                float3 toonMetalRamp = SAMPLE_TEXTURE2D_LOD(_ToonRampMetal, sampler_ToonRampMetal, float2(NdotV, roughness), 0).rgb;
 
-                float specPow = max(NdotH, 1e-4);
-                float2 toonMetalUV = float2(pow(specPow, 1.0 - roughness), saturate(roughness * 1.2));
-                float4 toonMetalRamp = SAMPLE_TEXTURE2D(_ToonRampMetal, sampler_ToonRampMetal, toonMetalUV);
-
-                float3 finalRamp = lerp(toonRamp.rgb, toonMetalRamp.rgb, metallic);
+                float3 finalRamp = lerp(toonRamp, toonMetalRamp, metallic);
 
 
                 #if defined(_S_KEY_COLOR_CHANGE_MASK)
                     float3 maskTint = 1;
-                    if (faceMask > 0.75)      maskTint = _ColorChangeMask100.rgb;
-                    else if (faceMask > 0.65) maskTint = _ColorChangeMask075.rgb;
-                    else if (faceMask > 0.25) maskTint = _ColorChangeMask050.rgb;
-                    else if (faceMask > 0.0)  maskTint = _ColorChangeMask025.rgb;
+                    float3 numbered = _MaskColor100.rgb + _MaskColor075.rgb + _MaskColor050.rgb + _MaskColor025.rgb;
+                    float3 named = _MaskColorCloth.rgb + _MaskColorLeather.rgb + _MaskColorMetal.rgb + _MaskColorMetalNon.rgb;
+                    bool useNamed = all(numbered > 3.99) && any(named < 3.99) && _ColorChangeMask100.x < 0;
+                    if (useNamed)
+                    {
+                        if (faceMask > 0.87)      maskTint = _MaskColorCloth.rgb;
+                        else if (faceMask > 0.62) maskTint = _MaskColorLeather.rgb;
+                        else if (faceMask > 0.37) maskTint = _MaskColorMetal.rgb;
+                        else if (faceMask > 0.12) maskTint = _MaskColorMetalNon.rgb;
+                    }
+                    else if (faceMask > 0.87)      maskTint = _ColorChangeMask100.x >= 0 ? _ColorChangeMask100.rgb : _MaskColor100.rgb;
+                    else if (faceMask > 0.62) maskTint = _ColorChangeMask075.x >= 0 ? _ColorChangeMask075.rgb : _MaskColor075.rgb;
+                    else if (faceMask > 0.37) maskTint = _ColorChangeMask050.x >= 0 ? _ColorChangeMask050.rgb : _MaskColor050.rgb;
+                    else if (faceMask > 0.12) maskTint = _ColorChangeMask025.x >= 0 ? _ColorChangeMask025.rgb : _MaskColor025.rgb;
                     baseMap.rgb *= maskTint;
                 #endif
 
                 float3 albedo = baseMap.rgb;
 
 
-                if (_Makeup == 0.0) albedo *= _BaseColor.rgb;
+                #if defined(_S_KEY_COLOR_CHANGE_MASK)
+                    albedo *= _BaseColor.rgb;
+                #else
+                    albedo = lerp(albedo * _BaseColor.rgb, lerp(_BaseColor.rgb, albedo, faceMask), saturate(_Makeup));
+                #endif
 
 
                 float3 rim = 0;
                 #if defined(_S_KEY_RIMLIGHT_ON)
                     float rimEdge   = smoothstep(1.0 - _RimLightBlend, 1.0, 1.0 - NdotV) * _RimLightScale;
-                    float3 rimColor = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, NdotL01 * occlusion);
+                    float3 rimColor = NdotLraw >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb;
                     rim = rimColor * rimEdge;
                 #endif
 
 
                 float3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
                 #if defined(_KEY_ENGAGE)
-                    emission += _EngageEmissionColor.rgb;
+                    float engageEdge = pow(1.0 - NdotV, 2.0);
+                    emission += _EngageEmissionColor.rgb * engageEdge;
                 #endif
 
 
-                float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), saturate(_LightColorToWhite));
+                float3 lightRaw   = mainLight.color / max(1.0, max(mainLight.color.r, max(mainLight.color.g, mainLight.color.b)));
+                float3 lightColor = lerp(lightRaw, float3(1, 1, 1), saturate(_LightColorToWhite));
                 float3 finalColor = albedo * finalRamp * lightColor + rim + emission;
 
                 #if defined(_KEY_DITHER_ALPHA)
@@ -333,14 +363,12 @@ Shader "CustomRP/Chara/CharaStandard"
                 }
 
 
-                float3 positionWS = TransformObjectToWorld(i.positionOS.xyz);
-                float3 normalWS   = TransformObjectToWorldNormal(i.normalOS);
-                float distToCam   = length(positionWS - _WorldSpaceCameraPos);
-                float distFactor  = max(distToCam * 0.05, 1.0);
+                float distToCam   = length(TransformObjectToWorld(i.positionOS.xyz) - _WorldSpaceCameraPos);
+                float distFactor  = clamp(distToCam, 1.5, 2.5) / 1.5;
                 float outlineW    = i.color.r * _OutlineScale * _OutlineGameScale * distFactor * 0.001;
-                positionWS       += normalWS * outlineW;
+                float3 positionOS = i.positionOS.xyz + i.normalOS * outlineW;
 
-                o.positionCS = TransformWorldToHClip(positionWS);
+                o.positionCS = TransformObjectToHClip(positionOS);
                 o.uv         = TRANSFORM_TEX(i.uv, _BaseMap);
                 o.color      = i.color;
                 return o;

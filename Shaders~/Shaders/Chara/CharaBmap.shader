@@ -47,6 +47,7 @@ Shader "CustomRP/Chara/CharaBmap"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
@@ -57,6 +58,7 @@ Shader "CustomRP/Chara/CharaBmap"
         TEXTURE2D(_BaseMap);
         TEXTURE2D(_MultiMap);
         uniform real _DitherAlphaValue;
+        float4 _BaseMap_TexelSize;
 
         CBUFFER_START(UnityPerMaterial)
         uniform real4 _Color;
@@ -71,8 +73,45 @@ Shader "CustomRP/Chara/CharaBmap"
         uniform real4 _RimLightColorShadow;
         uniform real _RimLightBlend;
         uniform real _RimLightScale;
-        uniform real _S_Key_ColorChangeMask;
+        uniform real _Mask_ON;
+
+        uniform real4 _EmissionColor;
+        uniform real _RimPower;
+        uniform real _EmblemFlag;
+        uniform real4 _EmblemRimColor;
+        uniform real4 _EmblemEmissionColor;
+        uniform real _EmblemEmissionPower;
+        uniform real _SpecialRimFlag;
+        uniform real4 _SpecialRimColor;
+        uniform real _SpecialMaskEmissionFlag;
+        uniform real4 _SpecialEmissionColor;
+        uniform real4 _DangerShowingColor;
+        uniform real _DangerShowingRimPower;
+        uniform real _DangerShowingRimMin;
+        uniform real _DangerShowingRimBlendFactor;
+        uniform real _DangerShowingBlendRate;
+        uniform real _ActedBlendRate;
+        uniform real4 _GameEmissionColor;
         CBUFFER_END
+
+        TEXTURE2D(_SpecialEmissionMap);
+
+        real3 BmapRgb2Hsv(real3 c)
+        {
+            real4 K = real4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+            real4 p = lerp(real4(c.bg, K.wz), real4(c.gb, K.xy), step(c.b, c.g));
+            real4 q = lerp(real4(p.xyw, c.r), real4(c.r, p.yzx), step(p.x, c.r));
+            real d = q.x - min(q.w, q.y);
+            real e = 0.0001;
+            return real3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+        }
+
+        real3 BmapHsv2Rgb(real3 c)
+        {
+            real3 k = real3(1.0, 2.0 / 3.0, 1.0 / 3.0);
+            real3 f = saturate(abs(frac(c.x + k) * 6.0 - 3.0) - 1.0);
+            return c.z * lerp(real3(1, 1, 1), f, c.y);
+        }
 
         real DitherClip(real ditherAlpha, real2 positionPixel)
         {
@@ -132,47 +171,44 @@ Shader "CustomRP/Chara/CharaBmap"
             real3 normalDirWS = normalize(mul(TBN, normalDirTS));
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
             real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
-            Light mainLight = GetMainLight();
+            Light mainLight = GetCharaLight();
             real3 lightDirWS = normalize(mainLight.direction);
             real3 halfDirWS = normalize(viewDirWS + lightDirWS);
 
             // 贴图采样
-            real4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv);
+            real4 baseMap = _BaseMap_TexelSize.z <= 128.0 ? SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_LinearClamp, i.uv, 0) : SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv);
             real4 multiMap = SAMPLE_TEXTURE2D_LOD(_MultiMap, sampler_LinearClamp, real2(i.uv.x, i.uv.y), 0); // 这里是因为原图没翻过来，所以shader里手动翻了一下
 
-            // 通道分离
-            real roughness = multiMap.r;
-            real metallic = multiMap.g;
-            real occlusion = multiMap.b;
-            real faceMask = multiMap.a;
+            real occlusion = saturate(multiMap.b + 0.1);
 
-            // 边缘光
-            real rimLightScale = smoothstep((1-_RimLightBlend), 1.0, 1-0.5) * _RimLightScale;
-            real3 rimLight = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, 0.5*occlusion) * rimLightScale; // * i.color.r; //最后的强度再乘顶点色描边强度
+            if (_Mask_ON > 0.5){
+                real m = multiMap.a;
+                real3 maskCol = real3(1, 1, 1);
+                if (m > 0.12) maskCol = _ColorChangeMask025.rgb;
+                if (m > 0.37) maskCol = _ColorChangeMask050.rgb;
+                if (m > 0.62) maskCol = _ColorChangeMask075.rgb;
+                if (m > 0.87) maskCol = _ColorChangeMask100.rgb;
+                baseMap.rgb = baseMap.rgb * maskCol;
+            }
 
-            if (_S_Key_ColorChangeMask == 1){
-				if (multiMap.a > 0.75){
-					baseMap.rgba = baseMap.rgba * _ColorChangeMask100;
-				}
-				else if (multiMap.a > 0.65){
-					baseMap.rgba = baseMap.rgba * _ColorChangeMask075;
-				}
-				else if (multiMap.a > 0.25){
-					baseMap.rgba = baseMap.rgba * _ColorChangeMask050;
-				}
-				else if (multiMap.a > 0){
-					baseMap.rgba = baseMap.rgba * _ColorChangeMask025;
-				}
-			}
-			
-			real3 realbaseMap = baseMap.rgb * _Color.rgb;
+            real nv = saturate(dot(normalDirWS, viewDirWS));
+            real rimT = pow(max(1.0 - nv, 0.0001), sin(_Time.y * 2.5) + _RimPower);
+            real3 rimCol = _EmblemFlag * _EmblemRimColor.rgb + _SpecialRimFlag * _SpecialRimColor.rgb;
+            real3 specialEmit = SAMPLE_TEXTURE2D_LOD(_SpecialEmissionMap, sampler_LinearClamp, i.uv, 0).rgb;
+            real3 addCol = rimT * rimCol + _EmissionColor.rgb
+                + _EmblemFlag * _EmblemEmissionPower * _EmblemEmissionColor.rgb
+                + _SpecialMaskEmissionFlag * specialEmit * _SpecialEmissionColor.rgb;
+            addCol = addCol * (1.0 - 0.75 * _ActedBlendRate);
 
-            // 最终混合
-            real3 finalColor = rimLight + 1.0 * baseMap.rgb * _Color.rgb;
-            finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.4);  // 受灯光影响因子，考虑到融合物理光照，将平行光颜色归一化，但是整体颜色会变暗
+            real3 finalColor = baseMap.rgb * _Color.rgb * occlusion + addCol;
 
-            // finalColor = multiMap.r;
-            // finalColor = i.color.r;
+            real danger = saturate(max(pow(max(1.0 - nv, 0.0001), _DangerShowingRimPower), _DangerShowingRimMin) * (_DangerShowingBlendRate * _DangerShowingRimBlendFactor));
+            finalColor = lerp(finalColor, _DangerShowingColor.rgb, danger);
+
+            real3 hsv = BmapRgb2Hsv(finalColor);
+            real3 acted = BmapHsv2Rgb(real3(hsv.x, hsv.y * 0.1, hsv.z * 0.3));
+            finalColor = lerp(finalColor, acted, _ActedBlendRate);
+            finalColor += _GameEmissionColor.rgb;
 
             real finalAlpha = 1;
             DitherClip(_DitherAlphaValue, positionPixel);

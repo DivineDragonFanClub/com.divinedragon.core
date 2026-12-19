@@ -12,6 +12,8 @@ Shader "CustomRP/Map/MapBlend" {
         _BlendBakedAlbedo_MaxDistance ("BlendBakedAlbedo MaxDistance", Range(1, 1000)) = 50
         _BlendBakedAlbedo_CurveExp ("BlendBakedAlbedo CurveExp", Range(0, 8)) = 2
         _BlendBakedAlbedo_MipBias ("BlendBakedAlbedo MipBias", Range(0, 10)) = 2
+        _MacroBreakup ("Macro Breakup", Range(0, 1)) = 0
+        _MacroScale ("Macro Scale", Range(0.02, 0.5)) = 0.11
         _ToonRamp ("Toon Ramp", 2D) = "white" { }
         _Standard_To_Ramp ("Standard_To_Ramp", Range(0, 1)) = 0.025
         [Toggle(_S_KEY_TOON_SHADOW)] _S_Key_ToonShadow ("ApplyToonShadow", Float) = 0
@@ -84,6 +86,8 @@ Shader "CustomRP/Map/MapBlend" {
             float4 _RimLightColorLight;
             float4 _RimLightColorShadow;
             float4 _EmissionColor;
+            float _MacroBreakup;
+            float _MacroScale;
             float _NormalScale0;
             float _DetailBumpScale;
             float _Standard_To_Ramp;
@@ -147,18 +151,36 @@ Shader "CustomRP/Map/MapBlend" {
         }
 
 
-        float3 BlendAlbedo(float2 uv, float4 mask)
+        float3 SampleLayer(TEXTURE2D_PARAM(tex, samp), float4 st, float2 uv)
         {
-            float3 a0 = SAMPLE_TEXTURE2D(_AlbedoMap0, sampler_AlbedoMap0, uv * _AlbedoMap0_ST.xy + _AlbedoMap0_ST.zw).rgb;
-            float3 a1 = SAMPLE_TEXTURE2D(_AlbedoMap1, sampler_AlbedoMap1, uv * _AlbedoMap1_ST.xy + _AlbedoMap1_ST.zw).rgb;
-            float3 a2 = SAMPLE_TEXTURE2D(_AlbedoMap2, sampler_AlbedoMap2, uv * _AlbedoMap2_ST.xy + _AlbedoMap2_ST.zw).rgb;
-            float3 a3 = SAMPLE_TEXTURE2D(_AlbedoMap3, sampler_AlbedoMap3, uv * _AlbedoMap3_ST.xy + _AlbedoMap3_ST.zw).rgb;
+            float2 tuv = uv * st.xy + st.zw;
+            float3 c = SAMPLE_TEXTURE2D(tex, samp, tuv).rgb;
+            float3 low = SAMPLE_TEXTURE2D(tex, samp, tuv * _MacroScale + float2(0.37, 0.61)).rgb;
+            float3 avg = SAMPLE_TEXTURE2D_LOD(tex, samp, tuv, 9.0).rgb;
+            float f = clamp(Luminance(low) / max(Luminance(avg), 0.02), 0.6, 1.5);
+            return c * lerp(1.0, f, _MacroBreakup);
+        }
+
+        float3 BlendAlbedo(float2 uv, float4 mask, float3 positionWS)
+        {
+            float3 a0 = SampleLayer(TEXTURE2D_ARGS(_AlbedoMap0, sampler_AlbedoMap0), _AlbedoMap0_ST, uv);
+            float3 a1 = SampleLayer(TEXTURE2D_ARGS(_AlbedoMap1, sampler_AlbedoMap1), _AlbedoMap1_ST, uv);
+            float3 a2 = SampleLayer(TEXTURE2D_ARGS(_AlbedoMap2, sampler_AlbedoMap2), _AlbedoMap2_ST, uv);
+            float3 a3 = SampleLayer(TEXTURE2D_ARGS(_AlbedoMap3, sampler_AlbedoMap3), _AlbedoMap3_ST, uv);
             float3 blended = a0 * mask.r + a1 * mask.g + a2 * mask.b + a3 * mask.a;
 
             #if defined(_S_KEY_5_ALBEDO_LAYERS)
-                float3 a4 = SAMPLE_TEXTURE2D(_AlbedoMap4, sampler_AlbedoMap4, uv * _AlbedoMap4_ST.xy + _AlbedoMap4_ST.zw).rgb;
+                float3 a4 = SampleLayer(TEXTURE2D_ARGS(_AlbedoMap4, sampler_AlbedoMap4), _AlbedoMap4_ST, uv);
                 float w4 = saturate(1.0 - mask.r - mask.g - mask.b - mask.a);
                 blended += a4 * w4;
+            #endif
+
+            #if defined(_S_KEY_BLEND_BAKED_ALBEDO)
+                float3 baked = SAMPLE_TEXTURE2D_BIAS(_BakedAlbedoMap, sampler_BakedAlbedoMap,
+                    uv * _BakedAlbedoMap_ST.xy + _BakedAlbedoMap_ST.zw, _BlendBakedAlbedo_MipBias).rgb;
+                float d = distance(_WorldSpaceCameraPos, positionWS);
+                float t = pow(saturate(d / max(_BlendBakedAlbedo_MaxDistance, 1.0)), _BlendBakedAlbedo_CurveExp);
+                blended = lerp(blended, baked, t);
             #endif
 
             return blended;
@@ -170,7 +192,7 @@ Shader "CustomRP/Map/MapBlend" {
             float4 mask = SAMPLE_TEXTURE2D(_MaskMap, sampler_MaskMap, i.uv * _MaskMap_ST.xy + _MaskMap_ST.zw);
 
 
-            float3 albedo = BlendAlbedo(i.uv, mask);
+            float3 albedo = BlendAlbedo(i.uv, mask, i.positionWS);
 
 
             float3 N_geo = normalize(i.normalWS);
@@ -196,6 +218,10 @@ Shader "CustomRP/Map/MapBlend" {
 
 
             Light mainLight = GetMainLight(i.shadowCoord);
+            float mapShadow = mainLight.shadowAttenuation;
+            #if defined(SHADOWS_SHADOWMASK) && defined(LIGHTMAP_ON)
+                mapShadow = min(mapShadow, 1.0 + dot(SAMPLE_TEXTURE2D(unity_ShadowMask, samplerunity_Lightmap, i.lightmapUV) - 1.0, _MainLightOcclusionProbes));
+            #endif
             float3 L = SafeNormalize(mainLight.direction);
             float NdotL01 = dot(N, L) * 0.5 + 0.5;
 
@@ -225,23 +251,27 @@ Shader "CustomRP/Map/MapBlend" {
                                                i.uv * _EmissionMap_ST.xy + _EmissionMap_ST.zw).rgb * _EmissionColor.rgb;
 
 
-            float3 bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            float3 bakedGI;
             #if defined(LIGHTMAP_ON)
-                // Reinhard soft-clamp - PPv2-style Tonemapping in the shipped Volume is a
-                // no-op in URP; this keeps HDR lightmap peaks from blowing out under Bloom.
-                bakedGI = bakedGI / (1.0 + bakedGI);
+                {
+                    float4 lmc = SAMPLE_TEXTURE2D(unity_Lightmap, samplerunity_Lightmap, i.lightmapUV);
+                    bakedGI = lmc.rgb / max(lmc.a, 0.01);
+                    #if defined(DIRLIGHTMAP_COMBINED)
+                        float4 lmd = SAMPLE_TEXTURE2D(unity_LightmapInd, samplerunity_Lightmap, i.lightmapUV);
+                        bakedGI *= (dot(N, lmd.xyz - 0.5) + 0.5) / max(lmd.w, 1e-4);
+                    #endif
+                }
             #else
+                bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
+            #endif
+            #if !defined(LIGHTMAP_ON)
                 bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
             #endif
 
 
-            // Lightmap-trusted compose. The realtime direct contribution is gated by the
-            // lightmap's luminance so it doesn't leak sun into baked-shadow regions.
-            float3 directLight = toonRamp * mainLight.color;
+            float3 directLight = toonRamp * mainLight.color * mapShadow;
             #if defined(LIGHTMAP_ON)
-                float lightmapLumi = dot(bakedGI, float3(0.299, 0.587, 0.114));
-                float directGate   = saturate(lightmapLumi * 3.0);
-                float3 lighting    = bakedGI + directLight * 0.3 * directGate;
+                float3 lighting    = bakedGI + directLight;
             #else
                 float3 lighting = directLight + bakedGI;
             #endif
@@ -276,11 +306,10 @@ Shader "CustomRP/Map/MapBlend" {
             #pragma shader_feature _ _S_KEY_MAP_SKIP_SPECULAR
             #pragma shader_feature _ _S_KEY_SKIP_FOG
             #pragma shader_feature _ _S_KEY_ROUGHNESS
-            #pragma multi_compile_fog
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ FOG_LINEAR
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+            #pragma multi_compile _ SHADOWS_SHADOWMASK
             #pragma multi_compile _ _SHADOWS_SOFT
-            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile _ LIGHTMAP_ON
             #pragma multi_compile _ DIRLIGHTMAP_COMBINED
             #pragma vertex vert

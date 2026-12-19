@@ -23,6 +23,7 @@ Shader "CustomRP/Chara/CharaBrow"
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
@@ -104,7 +105,7 @@ Shader "CustomRP/Chara/CharaBrow"
             real3 normalDirWS = normalize(i.normalDirWS);
             real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
             real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
-            Light mainLight = GetMainLight();
+            Light mainLight = GetCharaLight();
             real3 lightDirWS = normalize(mainLight.direction);
 
             // 向量计算
