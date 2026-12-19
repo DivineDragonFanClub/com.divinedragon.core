@@ -301,7 +301,7 @@ Shader "CustomRP/Map/MapCloth" {
         Pass
         {
             Name "DepthOnly"
-            Tags { "LightMode" = "DepthOnly" }
+            Tags { "LightMode" = "MapCustomDepth" }
             ZWrite On
             ColorMask 0
             Cull [_Cull]
