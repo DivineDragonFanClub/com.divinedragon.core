@@ -1,24 +1,19 @@
 using System.IO;
 using UnityEditor;
 using UnityEditor.AddressableAssets;
-using UnityEditor.AddressableAssets.Settings;
 using UnityEngine;
 
 namespace Dragonstone
 {
+    /// <summary>Copies the package's CustomRP shaders into Assets/Share/CustomRP and makes them addressable, when the payload version changes.</summary>
     [InitializeOnLoad]
     public static class ShaderInstaller
     {
         private const string DestParent = "Assets/Share/CustomRP";
-        private const string ShaderDest = "Assets/Share/CustomRP/Shaders";
-        private const string ShaderDestMeta = "Assets/Share/CustomRP/Shaders.meta";
-        private const string InstalledVersionFile = "Assets/Share/CustomRP/.divine-shader-version";
-
-        private const string PkgShaderTree = "Packages/com.divinedragon.core/Shaders~/Shaders";
-        private const string PkgShaderMeta = "Packages/com.divinedragon.core/Shaders~/Shaders.meta";
-        private const string PkgVersionFile = "Packages/com.divinedragon.core/Shaders~/payload-version.txt";
+        private const string ShaderDest = DestParent + "/Shaders";
+        private const string InstalledVersionFile = DestParent + "/.divine-shader-version";
+        private const string PkgRoot = "Packages/com.divinedragon.core/Shaders~/";
         private const string UrpMarker = "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl";
-
         private const string AddressGroup = "fe";
         private const string AddressPrefix = "CustomRP/Shaders/";
 
@@ -32,40 +27,34 @@ namespace Dragonstone
 
         private static void Sync(bool force)
         {
-            string pkgTree = Path.GetFullPath(PkgShaderTree);
+            string pkgTree = Path.GetFullPath(PkgRoot + "Shaders");
             if (!Directory.Exists(pkgTree))
                 return;
 
-            int payloadVersion = ReadVersion(Path.GetFullPath(PkgVersionFile), 1);
+            int payloadVersion = ReadVersion(Path.GetFullPath(PkgRoot + "payload-version.txt"), 1);
             bool installed = Directory.Exists(ShaderDest);
-            int installedVersion = installed ? ReadVersion(InstalledVersionFile, 0) : -1;
-
-            if (!force && installed && installedVersion >= payloadVersion)
+            if (!force && installed && ReadVersion(InstalledVersionFile, 0) >= payloadVersion)
                 return;
-
             if (!File.Exists(Path.GetFullPath(UrpMarker)))
             {
                 Debug.LogWarning("[Dragonstone] URP not ready, deferring CustomRP shader install.");
                 return;
             }
 
-            bool fresh = !installed;
             if (installed)
-            {
                 AssetDatabase.DeleteAsset(ShaderDest);
-            }
-
             Directory.CreateDirectory(DestParent);
             CopyDir(pkgTree, ShaderDest);
-            File.Copy(Path.GetFullPath(PkgShaderMeta), ShaderDestMeta, true);
+            File.Copy(Path.GetFullPath(PkgRoot + "Shaders.meta"), ShaderDest + ".meta", true);
             AssetDatabase.Refresh();
 
             RegisterShaderAddressables();
-            WriteVersion(InstalledVersionFile, payloadVersion);
+            try { File.WriteAllText(InstalledVersionFile, payloadVersion.ToString()); }
+            catch { }
 
-            Debug.Log(fresh
-                ? $"[Dragonstone] Installed CustomRP shaders (v{payloadVersion})."
-                : $"[Dragonstone] Updated CustomRP shaders to v{payloadVersion}.");
+            Debug.Log(installed
+                ? $"[Dragonstone] Updated CustomRP shaders to v{payloadVersion}."
+                : $"[Dragonstone] Installed CustomRP shaders (v{payloadVersion}).");
         }
 
         private static int ReadVersion(string path, int fallback)
@@ -77,12 +66,6 @@ namespace Dragonstone
             }
             catch { }
             return fallback;
-        }
-
-        private static void WriteVersion(string path, int version)
-        {
-            try { File.WriteAllText(path, version.ToString()); }
-            catch { }
         }
 
         private static void CopyDir(string src, string dst)
@@ -97,16 +80,12 @@ namespace Dragonstone
         private static void RegisterShaderAddressables()
         {
             var settings = AddressableAssetSettingsDefaultObject.Settings;
-            if (settings == null)
-            {
-                Debug.LogWarning("[Dragonstone] No Addressable settings found, skipped shader registration.");
-                return;
-            }
-
-            var group = settings.FindGroup(AddressGroup);
+            var group = settings != null ? settings.FindGroup(AddressGroup) : null;
             if (group == null)
             {
-                Debug.LogWarning($"[Dragonstone] Addressable group '{AddressGroup}' not found, skipped shader registration.");
+                Debug.LogWarning(settings == null
+                    ? "[Dragonstone] No Addressable settings found, skipped shader registration."
+                    : $"[Dragonstone] Addressable group '{AddressGroup}' not found, skipped shader registration.");
                 return;
             }
 
@@ -114,11 +93,8 @@ namespace Dragonstone
             {
                 string assetPath = path.Replace('\\', '/');
                 string guid = AssetDatabase.AssetPathToGUID(assetPath);
-                if (string.IsNullOrEmpty(guid))
-                    continue;
-                var entry = settings.CreateOrMoveEntry(guid, group, readOnly: false, postEvent: false);
-                string rel = assetPath.Substring((ShaderDest + "/").Length);
-                entry.address = AddressPrefix + rel;
+                if (!string.IsNullOrEmpty(guid))
+                    settings.CreateOrMoveEntry(guid, group, readOnly: false, postEvent: false).address = AddressPrefix + assetPath.Substring((ShaderDest + "/").Length);
             }
             AssetDatabase.SaveAssets();
         }
