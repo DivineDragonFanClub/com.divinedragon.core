@@ -17,134 +17,159 @@ Shader "CustomRP/Chara/CharaJewel" {
 		_DirtToBeauty ("Dirty To Beauty", Range(0, 1)) = 0
 		_DirtScale ("Dirty Scale", Range(0, 1)) = 0.5
 	}
-	//DummyShaderTextExporter
 	SubShader{
-		Tags {"RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "IgnoreProjector"="True"}
-		
+		Tags {"RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "IgnoreProjector"="True" "Queue"="Transparent"}
+		LOD 300
+
 		HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
-		SAMPLER(sampler_LinearClamp);
-        SAMPLER(sampler_LinearRepeat);
-        SAMPLER(sampler_PointClamp);
-        SAMPLER(sampler_PointRepeat);
+        TEXTURE2D(_Matcap1);              SAMPLER(sampler_Matcap1);
+        TEXTURE2D(_Matcap2);              SAMPLER(sampler_Matcap2);
+        TEXTURE2D(_CameraOpaqueTexture);  SAMPLER(sampler_CameraOpaqueTexture);
+		float4 _CustomExposure;
 
-		uniform real4 _BaseColor;
-		uniform real4 _RimLightColor;
-		uniform real _RimLightPower;
-		uniform real4 _EmissionColor;
-		TEXTURE2D(_Matcap1);
-		TEXTURE2D(_Matcap2);
-		uniform real _Matcap1Scale;
-		uniform real _Matcap2Scale;
-		uniform real _ReflectionPower;
-		uniform real _Refraction;
-		uniform real _Transparency;
+        CBUFFER_START(UnityPerMaterial)
+        float4 _BaseColor;
+        float4 _RimLightColor;
+        float _RimLightPower;
+        float4 _EmissionColor;
+        float _Matcap1Scale;
+        float _Matcap2Scale;
+        float _ReflectionPower;
+        float _Refraction;
+        float _Transparency;
+        float _DitherAlphaValue;
+        float _DirtToBeauty;
+        float _DirtScale;
+        CBUFFER_END
 
-		real DitherClip(real ditherAlpha, real2 positionPixel)
+        void DitherClip(float ditherAlpha, float2 positionPixel)
         {
-            real DITHER_THRESHOLDS[16] =
+            const float DITHER_THRESHOLDS[16] =
             {
-                1.0 / 17.0,  9.0 / 17.0,  3.0 / 17.0, 11.0 / 17.0,
-                13.0 / 17.0,  5.0 / 17.0, 15.0 / 17.0,  7.0 / 17.0,
-                4.0 / 17.0, 12.0 / 17.0,  2.0 / 17.0, 10.0 / 17.0,
-                16.0 / 17.0,  8.0 / 17.0, 14.0 / 17.0,  6.0 / 17.0
+                 1.0 * 0.06,  9.0 * 0.06,  3.0 * 0.06, 11.0 * 0.06,
+                13.0 * 0.06,  5.0 * 0.06, 15.0 * 0.06,  7.0 * 0.06,
+                 4.0 * 0.06, 12.0 * 0.06,  2.0 * 0.06, 10.0 * 0.06,
+                16.0 * 0.06,  8.0 * 0.06, 14.0 * 0.06,  6.0 * 0.06
             };
-            uint index = (uint(positionPixel.x) % 4) * 4 + uint(positionPixel.y) % 4;
+            uint index = (uint(positionPixel.y) % 4) * 4 + uint(positionPixel.x) % 4;
             clip(ditherAlpha - DITHER_THRESHOLDS[index]);
-            return 0;
         }
 
 		struct VertexInput
         {
-            real3 positionOS  : POSITION;
-            real3 normalDirOS : NORMAL;
-            real4 tangentDirOS : TANGENT;
-            real4 color       : COLOR;
-            real2 uv0         : TEXCOORD0;
+            float3 positionOS : POSITION;
+            float3 normalOS   : NORMAL;
         };
 
         struct VertexOutput
         {
-            real4 positionCS  : SV_POSITION;
-            real3 positionWS  : TEXCOORD0;
-            real3 normalDirWS : TEXCOORD1;
-            real4 color       : TEXCOORD2;
-            real2 uv          : TEXCOORD3;
-            real3 tangentDirWS   : TEXCOORD4;
-            real3 bitangentDirWS : TEXCOORD5;
+            float4 positionCS : SV_POSITION;
+            float3 positionWS : TEXCOORD0;
+            float3 normalWS   : TEXCOORD1;
+            float3 viewWS     : TEXCOORD2;
+            float  fogFactor  : TEXCOORD3;
         };
 
 		VertexOutput vert(VertexInput i)
         {
             VertexOutput o = (VertexOutput)0;
-            o.positionCS = TransformObjectToHClip(i.positionOS);
             o.positionWS = TransformObjectToWorld(i.positionOS);
-            o.normalDirWS = TransformObjectToWorldNormal(i.normalDirOS);
-            o.tangentDirWS = TransformObjectToWorldDir(i.tangentDirOS.xyz);
-            o.bitangentDirWS = cross(o.normalDirWS, o.tangentDirWS) * i.tangentDirOS.w * unity_WorldTransformParams.w;
-            o.color = i.color;
-            o.uv = i.uv0;
+            o.positionCS = TransformWorldToHClip(o.positionWS);
+            o.normalWS = TransformObjectToWorldNormal(i.normalOS);
+            o.viewWS = _WorldSpaceCameraPos - o.positionWS;
+            o.fogFactor = ComputeFogFactor(o.positionCS.z);
             return o;
         }
 
-		real4 frag(VertexOutput i):SV_TARGET
+		float4 frag(VertexOutput i) : SV_TARGET
 		{
-			real4 m4 = mul(UNITY_MATRIX_V, float4(i.normalDirWS.x, i.normalDirWS.y, i.normalDirWS.z, 0));
-			real2 matcapUV = real2(m4.x, m4.y) * 0.5 + real2(0.5, 0.5);
-			real4 matcap1 = SAMPLE_TEXTURE2D(_Matcap1, sampler_LinearRepeat, (matcapUV - 0.5) * _Matcap1Scale + 0.5);
-			real4 matcap2 = SAMPLE_TEXTURE2D(_Matcap2, sampler_LinearRepeat, (matcapUV - 0.5) * _Matcap2Scale + 0.5);
+            #if defined(_KEY_DITHER_ALPHA)
+                DitherClip(_DitherAlphaValue, i.positionCS.xy);
+            #endif
 
-			real3 body = _BaseColor.rgb * 0.45;
-			real3 shine = (matcap1.rgb * _Matcap1Scale + matcap2.rgb * _Matcap2Scale) * 0.5;
-			return real4(saturate(body + _BaseColor.rgb * shine + _EmissionColor.rgb), 1);
+            float3 N = normalize(i.normalWS);
+            float3 V = i.viewWS * rsqrt(max(dot(i.viewWS, i.viewWS), FLT_MIN));
+            float NdotV = dot(V, N);
+
+            float3 bent = refract(V, N, _Refraction) * _Refraction;
+            float4 bentCS = TransformWorldToHClip(i.positionWS + bent);
+            float2 screenUV = float2(bentCS.x, bentCS.y * _ProjectionParams.x) / bentCS.w * 0.5 + 0.5;
+            float3 behind = SAMPLE_TEXTURE2D(_CameraOpaqueTexture, sampler_CameraOpaqueTexture, screenUV).rgb;
+
+            float3 nV = mul((float3x3)UNITY_MATRIX_V, N);
+            float3 vV = mul((float3x3)UNITY_MATRIX_V, V);
+            float k = (dot(nV, vV) + nV.z) / (vV.z + 1.0);
+            float2 matcapUV = float2(nV.x - vV.x * k, nV.y - vV.y * k) * 0.5 + 0.5;
+            float3 matcap1 = SAMPLE_TEXTURE2D(_Matcap1, sampler_Matcap1, matcapUV).rgb;
+            float3 matcap2 = SAMPLE_TEXTURE2D(_Matcap2, sampler_Matcap2, matcapUV).rgb;
+
+            float NdotV01 = saturate(NdotV);
+            float facing = pow(NdotV01 * NdotV01, _ReflectionPower);
+            float edge = pow(1.0 - NdotV01 * NdotV01, 1.0 / _RimLightPower);
+
+            float3 tint = lerp(_BaseColor.rgb, _RimLightColor.rgb, edge);
+            float3 glass = lerp(float3(1.0, 1.0, 1.0), behind, lerp(1.0, facing, _Transparency));
+            float3 color = tint * glass + facing * (_Matcap1Scale * matcap1 + _Matcap2Scale * matcap2);
+
+            #if defined(_KEY_DIRTY_MODE)
+                color *= lerp(_DirtScale, 1.0, _DirtToBeauty);
+            #endif
+            color += _EmissionColor.rgb;
+
+			color = lerp(MixFog(color, i.fogFactor), color, _DrawObjectPassData.z);
+			return float4(color * _CustomExposure.y, 1.0);
 		}
+
+        float4 vertMask(VertexInput i) : SV_POSITION
+        {
+            return TransformObjectToHClip(i.positionOS);
+        }
+
+        float4 fragMask(float4 positionCS : SV_POSITION) : SV_TARGET
+        {
+            #if defined(_KEY_DITHER_ALPHA)
+                DitherClip(_DitherAlphaValue, positionCS.xy * 0.5);
+            #endif
+            return 0;
+        }
 		ENDHLSL
 
 		pass
         {
             Name "Forward"
-            Tags {"LightMode"="UniversalForward"}
-            //"LIGHTMODE" = "CharaForward"
+            Tags {"LightMode"="CharaForward"}
 
-            Cull Off
-
-            HLSLPROGRAM
-
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
-            #pragma multi_compile _ _SHADOWS_SOFT
-
-            #pragma vertex vert
-            #pragma fragment frag
-
-            ENDHLSL
-        }
-
-		pass
-        {
-            Name "ShadowCaster"
-            Tags {"LightMode"="ShadowCaster"}
-            //"LIGHTMODE" = "SHADOWCASTER"
+            Blend One Zero
+            ZWrite On
+            ZTest LEqual
+            Cull Back
 
             HLSLPROGRAM
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _KEY_DITHER_ALPHA
+            #pragma multi_compile _ _KEY_DIRTY_MODE
             #pragma vertex vert
             #pragma fragment frag
-
             ENDHLSL
         }
 
         pass
         {
-            Name "DepthOnly"
-            Tags {"LightMode"="DepthOnly"}
-            //"LIGHTMODE" = "CharaDepth"
+            Name "TransCharaMask"
+            Tags {"LightMode"="TransCharaMask"}
+
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+            Cull Back
 
             HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-
+            #pragma multi_compile _ _KEY_DITHER_ALPHA
+            #pragma vertex vertMask
+            #pragma fragment fragMask
             ENDHLSL
         }
 	}

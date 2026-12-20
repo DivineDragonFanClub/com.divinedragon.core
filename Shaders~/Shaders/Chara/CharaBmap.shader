@@ -280,6 +280,7 @@ Shader "CustomRP/Chara/CharaBmap"
             //"LIGHTMODE" = "CharaForward"
 
             Cull Off
+            Stencil { Ref 129 Comp Always Pass Replace }
 
             HLSLPROGRAM
 
@@ -302,19 +303,6 @@ Shader "CustomRP/Chara/CharaBmap"
             HLSLPROGRAM
             #pragma vertex vertOutline
             #pragma fragment fragOutline
-
-            ENDHLSL
-        }
-
-        pass
-        {
-            Name "ShadowCaster"
-            Tags {"LightMode"="ShadowCaster"}
-            //"LIGHTMODE" = "SHADOWCASTER"
-
-            HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
 
             ENDHLSL
         }

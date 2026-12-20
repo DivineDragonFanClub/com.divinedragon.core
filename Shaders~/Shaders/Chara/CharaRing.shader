@@ -90,6 +90,8 @@ Shader "CustomRP/Chara/CharaRing"
         TEXTURE2D(_ToonRamp_Morph);     SAMPLER(sampler_ToonRamp_Morph);
         TEXTURE2D(_ToonRampMetal_Morph); SAMPLER(sampler_ToonRampMetal_Morph);
 
+        float4 _CustomExposure;
+
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
             float4 _BumpMap_ST;
@@ -315,15 +317,14 @@ Shader "CustomRP/Chara/CharaRing"
                 #endif
 
 
-                float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), _LightColorToWhite);
-                float3 finalColor = albedo * finalRamp * lightColor + rim + emission;
+                float3 finalColor = albedo * finalRamp * mainLight.color + rim + emission;
 
                 #if defined(_KEY_DITHER_ALPHA)
                     DitherClip(_DitherAlphaValue, i.positionCS.xy);
                 #endif
 
-                finalColor = MixFog(finalColor, i.fogFactor);
-                return float4(finalColor, baseMap.a * _BaseColor.a);
+                finalColor = lerp(MixFog(finalColor, i.fogFactor), finalColor, _DrawObjectPassData.z);
+                return float4(finalColor * _CustomExposure.y, baseMap.a * _BaseColor.a);
             }
             ENDHLSL
         }
@@ -379,42 +380,8 @@ Shader "CustomRP/Chara/CharaRing"
                 float3 tinted = baseLowMip * _BaseColor.rgb
                               + _OutlineOriginalColorRate * (1.0 - baseLowMip * _BaseColor.rgb);
                 float3 outlineRGB = tinted * _OutlineColor.rgb;
-                return float4(outlineRGB, _OutlineColor.a);
+                return float4(outlineRGB * _CustomExposure.y, _OutlineColor.a);
             }
-            ENDHLSL
-        }
-
-
-        Pass
-        {
-            Name "ShadowCaster"
-            Tags { "LightMode" = "ShadowCaster" }
-            ZWrite On
-            ColorMask 0
-            Cull Back
-
-            HLSLPROGRAM
-            #pragma vertex shadowVert
-            #pragma fragment shadowFrag
-
-            float3 _LightDirection;
-            float3 _LightPosition;
-
-            float4 shadowVert(Attributes i) : SV_POSITION
-            {
-                float3 positionWS = TransformObjectToWorld(i.positionOS.xyz);
-                float3 normalWS   = TransformObjectToWorldNormal(i.normalOS);
-                float3 lightDirWS = _LightDirection;
-                float4 positionCS = TransformWorldToHClip(
-                    ApplyShadowBias(positionWS, normalWS, lightDirWS));
-                #if UNITY_REVERSED_Z
-                    positionCS.z = min(positionCS.z, UNITY_NEAR_CLIP_VALUE);
-                #else
-                    positionCS.z = max(positionCS.z, UNITY_NEAR_CLIP_VALUE);
-                #endif
-                return positionCS;
-            }
-            half4 shadowFrag() : SV_TARGET { return 0; }
             ENDHLSL
         }
 

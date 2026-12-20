@@ -45,6 +45,23 @@ Shader "CustomRP/Map/MapLeaf" {
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
+        TEXTURE2D(_MapProjectionTex);   SAMPLER(sampler_MapProjectionTex);
+        float4 _MapProjectionOffset;
+        float4 _MapProjectionSpeed;
+        float _MapProjectionScale;
+        float _MapProjectionAlpha;
+
+        float3 ApplyMapProjection(float3 color, float3 positionWS)
+        {
+            [branch] if (_MapProjectionAlpha > 0.0)
+            {
+                float2 uv = (positionWS.xz - _MapProjectionOffset.xy) / _MapProjectionScale + frac(_Time.x * _MapProjectionSpeed.xy);
+                float4 p = SAMPLE_TEXTURE2D(_MapProjectionTex, sampler_MapProjectionTex, uv);
+                color = lerp(color, p.rgb, p.a * _MapProjectionAlpha);
+            }
+            return color;
+        }
+
         TEXTURE2D(_BaseMap);            SAMPLER(sampler_BaseMap);
         TEXTURE2D(_BumpMap);            SAMPLER(sampler_BumpMap);
         TEXTURE2D(_MultiMap);           SAMPLER(sampler_MultiMap);
@@ -220,6 +237,7 @@ Shader "CustomRP/Map/MapLeaf" {
                 }
             #endif
 
+            finalColor = ApplyMapProjection(finalColor, i.positionWS);
             finalColor = MixFog(finalColor, i.fogFactor);
             return float4(finalColor, baseMap.a * _BaseColor.a);
         }

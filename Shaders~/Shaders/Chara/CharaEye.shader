@@ -54,18 +54,41 @@ Shader "CustomRP/Chara/CharaEye"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
-        // 公共寄存器
-        SAMPLER(sampler_LinearClamp);
-        SAMPLER(sampler_LinearRepeat);
-        SAMPLER(sampler_PointClamp);
-        SAMPLER(sampler_PointRepeat);
+        #if defined(_CUSTOM_SHADOWS)
+            #ifndef PC_CHARA_LIGHT_INCLUDED
+                float4 _CharaLightColor;
+            #endif
+            TEXTURE2D_SHADOW(_CustomShadowmapTexture); SAMPLER_CMP(sampler_CustomShadowmapTexture);
+            float4x4 _CustomShadowLightWorldToShadow[1];
+            float4 _CustomShadowOffset0;
+            float4 _CustomShadowOffset1;
+            float4 _CustomShadowOffset2;
+            float4 _CustomShadowOffset3;
+            float4 _CustomShadowParams;
 
-        TEXTURE2D(_BaseMap);
-        TEXTURE2D(_DecalTex1);
-        TEXTURE2D(_DecalTex2);
-        TEXTURE2D(_DecalTex3);
-        TEXTURE2D(_DecalTex4);
+            float CharaCustomShadow(float3 positionWS)
+            {
+                float3 c = mul(_CustomShadowLightWorldToShadow[0], float4(positionWS, 1.0)).xyz;
+                float s = 0.25 * (SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset0.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset1.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset2.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset3.xyz));
+                s = (c.z <= 0.0 || c.z >= 1.0) ? 1.0 : lerp(1.0, s, _CustomShadowParams.x);
+                float3 d = positionWS - _WorldSpaceCameraPos;
+                float fade = saturate(dot(d, d) * _MainLightShadowParams.z + _MainLightShadowParams.w);
+                s = lerp(s, 1.0, fade * fade);
+                return lerp(s, 1.0, _CharaLightColor.w);
+            }
+        #endif
+
+        TEXTURE2D(_BaseMap);   SAMPLER(sampler_BaseMap);
+        TEXTURE2D(_DecalTex1); SAMPLER(sampler_DecalTex1);
+        TEXTURE2D(_DecalTex2); SAMPLER(sampler_DecalTex2);
+        TEXTURE2D(_DecalTex3); SAMPLER(sampler_DecalTex3);
+        TEXTURE2D(_DecalTex4); SAMPLER(sampler_DecalTex4);
+        float4 _CustomExposure;
         uniform real _DitherAlphaValue;
 
         CBUFFER_START(UnityPerMaterial)
@@ -90,27 +113,27 @@ Shader "CustomRP/Chara/CharaEye"
         uniform real _DecalCenterX4;
         uniform real _DecalCenterY4;
         uniform real _DecalRate;
+
+        uniform float4 _BaseMap_ST;
+        uniform float _UvCameraFollowRateX;
+        uniform float _UvCameraFollowRateY;
+        uniform real _LightColorToWhite;
+        uniform real _LightShadowToWhite;
         CBUFFER_END
 
-        real2 ScaleUV (real2 uv, real2 center, real scale)
+        float2 NoiseUV(float2 uv, float2 center, float scale)
         {
-            uv -= center;
-            uv *= scale;
-            uv += center;
-            return uv;
+            return (uv - center) * (1.0 + scale * (sin(_Time.w * 9.0) - 1.0)) + center;
         }
-        real2 ScaleAnimUV (real2 uv, real2 center, real scale, real rate)
+
+        float3 DecalAdd(float3 color, float3 decal, float3 tint)
         {
-            // 眼睛闪烁速率修正
-            rate = rate * _Time.x * 1000;
-            // 眼睛闪烁缩放值修正
-            scale = scale * 0.1;
-            uv -= center;
-            // uv.x -= center.x;
-            // uv.y += center.y;
-            uv *= (sin(rate)) * scale + (scale + 1);
-            uv += center;
-            return uv;
+            return color + decal * tint * _DecalRate;
+        }
+
+        float3 DecalStd(float3 color, float3 decal, float3 tint)
+        {
+            return lerp(color, decal * tint, decal.r * _DecalRate);
         }
 
         real DitherClip(real ditherAlpha, real2 positionPixel)
@@ -136,14 +159,18 @@ Shader "CustomRP/Chara/CharaEye"
         struct VertexOutput
         {
             real4 positionCS  : SV_POSITION;
-            real2 uv          : TEXCOORD3;
+            float2 uv         : TEXCOORD3;
+            float3 positionWS : TEXCOORD0;
+            float fogFactor   : TEXCOORD4;
         };
 
         VertexOutput vert(VertexInput i)
         {
             VertexOutput o = (VertexOutput)0;
             o.positionCS = TransformObjectToHClip(i.positionOS);
-            o.uv = i.uv0;
+            o.positionWS = TransformObjectToWorld(i.positionOS);
+            o.uv = i.uv0 * _BaseMap_ST.xy + _BaseMap_ST.zw;
+            o.fogFactor = ComputeFogFactor(o.positionCS.z);
             return o;
         }
 
@@ -155,37 +182,53 @@ Shader "CustomRP/Chara/CharaEye"
             // 向量准备
             Light mainLight = GetCharaLight();
 
-            // 设置眼睛闪烁UV缩放中心点
-            real2 decalCenter1 = real2(_DecalCenterX1, _DecalCenterY1);
-            real2 decalCenter2 = real2(_DecalCenterX2, _DecalCenterY2);
-            real2 decalCenter3 = real2(_DecalCenterX3, _DecalCenterY3);
-            real2 decalCenter4 = real2(_DecalCenterX4, _DecalCenterY4);
+            float3 camOS = normalize(TransformWorldToObject(_WorldSpaceCameraPos));
+            float2 uv = i.uv + float2(camOS.x * _UvCameraFollowRateX, -camOS.y * _UvCameraFollowRateY);
 
-            // 设置眼睛UV
-            real2 decalUV1 = ScaleAnimUV(i.uv, decalCenter1, _DecalScale1, _DecalRate);
-            real2 decalUV2 = ScaleAnimUV(i.uv, decalCenter2, _DecalScale2, _DecalRate);
-            real2 decalUV3 = ScaleAnimUV(i.uv, decalCenter3, _DecalScale3, _DecalRate);
-            real2 decalUV4 = ScaleAnimUV(i.uv, decalCenter4, _DecalScale4, _DecalRate);
+            float4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
+            float4 color = lerp(_BlackColor, _BaseColor, baseMap);
 
-            // 贴图采样
-            real4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv);
-            real decalTex1 = SAMPLE_TEXTURE2D(_DecalTex1, sampler_LinearClamp, decalUV1).r;
-            real decalTex2 = SAMPLE_TEXTURE2D(_DecalTex2, sampler_LinearClamp, decalUV2).r;
-            real decalTex3 = SAMPLE_TEXTURE2D(_DecalTex3, sampler_LinearClamp, decalUV3).r;
-            real decalTex4 = SAMPLE_TEXTURE2D(_DecalTex4, sampler_LinearClamp, decalUV4).r;
-            
-            // 多张贴图混合
-            real3 decalColor = lerp(_BaseColor.rgb, _DecalColor1.rgb, decalTex1);
-            decalColor = lerp(decalColor, _DecalColor2.rgb, decalTex2);
-            decalColor = lerp(decalColor, _DecalColor3.rgb, decalTex3);
-            decalColor = lerp(decalColor, _DecalColor4.rgb, decalTex4);
+            float2 uv1 = uv, uv2 = uv, uv3 = uv, uv4 = uv;
+            #if defined(_USE_UV_NOISE1)
+                uv1 = NoiseUV(uv, float2(_DecalCenterX1, _DecalCenterY1), _DecalScale1);
+            #endif
+            #if defined(_USE_UV_NOISE2)
+                uv2 = NoiseUV(uv, float2(_DecalCenterX2, _DecalCenterY2), _DecalScale2);
+            #endif
+            #if defined(_USE_UV_NOISE3)
+                uv3 = NoiseUV(uv, float2(_DecalCenterX3, _DecalCenterY3), _DecalScale3);
+            #endif
+            #if defined(_USE_UV_NOISE4)
+                uv4 = NoiseUV(uv, float2(_DecalCenterX4, _DecalCenterY4), _DecalScale4);
+            #endif
 
-            // 最终混合
-            real3 finalColor = decalColor;
-            finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.1);  // 受灯光影响因子
-            real finalAlpha = baseMap.a;
+            #if defined(TEX1_OP_ADD)
+                color.rgb = DecalAdd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex1, sampler_DecalTex1, uv1).rgb, _DecalColor1.rgb);
+            #elif defined(TEX1_OP_STD)
+                color.rgb = DecalStd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex1, sampler_DecalTex1, uv1).rgb, _DecalColor1.rgb);
+            #endif
+            #if defined(TEX2_OP_ADD)
+                color.rgb = DecalAdd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex2, sampler_DecalTex2, uv2).rgb, _DecalColor2.rgb);
+            #elif defined(TEX2_OP_STD)
+                color.rgb = DecalStd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex2, sampler_DecalTex2, uv2).rgb, _DecalColor2.rgb);
+            #endif
+            #if defined(TEX3_OP_STD)
+                color.rgb = DecalStd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex3, sampler_DecalTex3, uv3).rgb, _DecalColor3.rgb);
+            #endif
+            #if defined(TEX4_OP_STD)
+                color.rgb = DecalStd(color.rgb, SAMPLE_TEXTURE2D(_DecalTex4, sampler_DecalTex4, uv4).rgb, _DecalColor4.rgb);
+            #endif
+
+            float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), _LightColorToWhite);
+            #if defined(_CUSTOM_SHADOWS)
+                lightColor *= lerp(CharaCustomShadow(i.positionWS), 1.0, _LightShadowToWhite);
+            #endif
+            real3 finalColor = color.rgb * lightColor;
+            finalColor = lerp(MixFog(finalColor, i.fogFactor), finalColor, _DrawObjectPassData.z);
+
+            real finalAlpha = color.a;
             DitherClip(_DitherAlphaValue, positionPixel);
-            return real4(finalColor, finalAlpha);
+            return real4(finalColor * _CustomExposure.y, finalAlpha);
         }
         ENDHLSL
 
@@ -204,6 +247,16 @@ Shader "CustomRP/Chara/CharaEye"
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
             #pragma multi_compile _ _SHADOWS_SOFT
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _CUSTOM_SHADOWS
+            #pragma shader_feature_local TEX1_OP_NONE TEX1_OP_STD TEX1_OP_ADD
+            #pragma shader_feature_local TEX2_OP_NONE TEX2_OP_STD TEX2_OP_ADD
+            #pragma shader_feature_local TEX3_OP_NONE TEX3_OP_STD
+            #pragma shader_feature_local TEX4_OP_NONE TEX4_OP_STD
+            #pragma shader_feature_local _USE_UV_NOISE1
+            #pragma shader_feature_local _USE_UV_NOISE2
+            #pragma shader_feature_local _USE_UV_NOISE3
+            #pragma shader_feature_local _USE_UV_NOISE4
 
             #pragma vertex vert
             #pragma fragment frag
@@ -214,4 +267,3 @@ Shader "CustomRP/Chara/CharaEye"
     
     Fallback "Hidden/Universal Render Pipeline/FallbackError"
 }
-

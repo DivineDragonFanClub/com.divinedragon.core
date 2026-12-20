@@ -40,7 +40,7 @@ Shader "CustomRP/Particles/ParticlesFull" {
         _AC_Params2 ("AC Params 2", Vector) = (0, 0, 0, 0)
         _AC_MiddleColor ("AC MiddleColor", Color) = (1, 0, 0, 1)
         _GameColor ("Game Color", Color) = (1, 1, 1, 1)
-        [HDR] _EnvColor ("Environment Color", Color) = (1, 1, 1, 1)
+        _EnvColor ("Environment Color", Color) = (1, 1, 1, 1)
         [Enum(UnityEngine.Rendering.BlendOp)] _BlendOp ("Blend Operation", Float) = 0
         [Enum(UnityEngine.Rendering.BlendMode)] _BlendSrc ("Blend Source", Float) = 5
         [Enum(UnityEngine.Rendering.BlendMode)] _BlendDst ("Blend Destination", Float) = 10
@@ -79,12 +79,9 @@ Shader "CustomRP/Particles/ParticlesFull" {
             #pragma shader_feature_local TEX1_OP_NONE TEX1_OP_ADD TEX1_OP_MUL
             #pragma shader_feature_local _ TEX0_UV_GRID
             #pragma shader_feature_local _ TEX1_UV_GRID
-            #pragma shader_feature_local _ USE_SOFTPARTICLE
-            #pragma shader_feature_local _ USE_ALPHACRUNCH
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _GameColor;
@@ -132,8 +129,6 @@ Shader "CustomRP/Particles/ParticlesFull" {
             TEXTURE2D(_Texture0); SAMPLER(sampler_Texture0);
             TEXTURE2D(_Texture1); SAMPLER(sampler_Texture1);
 
-            float4 _CameraDepthTexture_TexelSize;
-
             struct Attributes
             {
                 float4 vertex    : POSITION;
@@ -149,7 +144,6 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 half4  color     : COLOR;
                 float4 texcoord0 : TEXCOORD0;
                 float4 texcoord1 : TEXCOORD1;
-                float4 extra     : TEXCOORD2;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -161,16 +155,9 @@ Shader "CustomRP/Particles/ParticlesFull" {
 
                 OUT.vertex = TransformObjectToHClip(IN.vertex.xyz);
                 OUT.color = IN.color * _GameColor * _EnvColor;
+                OUT.color.a = IN.color.a * _GameColor.a * pow(max(_EnvColor.a, 0.0), 2.2);
                 OUT.texcoord0 = float4(IN.texcoord0.xy, IN.texcoord0.z + _MiscValue.w, IN.texcoord0.w);
                 OUT.texcoord1 = IN.texcoord1;
-                OUT.extra = float4(OUT.vertex.w, 0, 0, 0);
-                #if defined(USE_ALPHACRUNCH)
-                    float acAge = OUT.texcoord0.z;
-                    float4 acP = acAge >= _AC_Params0.w ? _AC_Params1 : _AC_Params0;
-                    float acDen = acP.w - acP.z;
-                    float acK = abs(acDen) > 1e-5 ? saturate((acAge - acP.z) / acDen) : step(acP.z, acAge);
-                    OUT.extra.y = (lerp(acP.x, acP.y, acK) - 0.5) * 1.002 + 0.5;
-                #endif
                 return OUT;
             }
 
@@ -192,7 +179,6 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 bool useGrid, float4 uvGrid, float power)
             {
                 float2 uv = baseUV;
-                if (uvFlip.w > 0.0) uv = float2(baseUV.y, -baseUV.x);
                 if (useGrid) uv = GridUV(uv, uvGrid, age);
                 uv = uv * stST.xy + stST.zw;
 
@@ -200,10 +186,12 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 float scrollK = abs(scrollDen) > 1e-5 ? saturate((age - uvScroll.z) / scrollDen) : step(uvScroll.z, age);
                 uv += uvScroll.xy * scrollK;
 
+                if (uvFlip.w > 0.0) uv = float2(uv.y, -uv.x);
+
                 uv = lerp(uv, saturate(uv), uvClamp.xy);
 
                 float4 t = SAMPLE_TEXTURE2D(tex, samp, uv);
-                t = exp2(log2(max(t, 1e-6)) * power);
+                t = t > 0.0 ? exp2(log2(max(t, 1e-30)) * power) : 0.0;
 
                 float3 maskedRGB = lerp(t.rgb, float3(1, 1, 1), uvClamp.z);
                 float  alpha     = lerp(t.a,   t.r,             uvClamp.z);
@@ -246,7 +234,7 @@ Shader "CustomRP/Particles/ParticlesFull" {
                 #if defined(TEX0_OP_ADD)
                     float4 tex = tex0;
                 #else
-                    float4 tex = float4(0, 0, 0, 1);
+                    float4 tex = float4(0, 0, 0, 0);
                 #endif
 
                 #if defined(TEX1_OP_ADD)
@@ -257,27 +245,7 @@ Shader "CustomRP/Particles/ParticlesFull" {
 
                 tex.rgb *= _LuminanceScale.x;
                 tex.w = saturate(tex.w);
-                float fadeA = 1.0;
-
-                #if defined(USE_ALPHACRUNCH)
-                    fadeA *= saturate((tex.w - (IN.extra.y - _AC_Params2.z)) / max(2.0 * _AC_Params2.z, 1e-4));
-                #endif
-
-                #if defined(USE_SOFTPARTICLE)
-                    if (_CameraDepthTexture_TexelSize.z > 1.5)
-                    {
-                        float2 suv = IN.vertex.xy / _ScaledScreenParams.xy;
-                        float sceneEye = LinearEyeDepth(SampleSceneDepth(suv), _ZBufferParams);
-                        fadeA *= saturate((sceneEye - IN.extra.x) * _EdgeFade_SoftPtcl.z);
-                    }
-                #else
-                    if (_EdgeFade_SoftPtcl.z < 0.99) fadeA *= 1.0 - smoothstep(_EdgeFade_SoftPtcl.y, max(_EdgeFade_SoftPtcl.z, _EdgeFade_SoftPtcl.y + 1e-4), length(IN.texcoord0.xy - 0.5));
-                #endif
-
-                tex.w *= fadeA;
-                #if !defined(TEX0_OP_NONE)
-                    tex *= vertCol;
-                #endif
+                tex *= vertCol;
                 tex.w = saturate(tex.w);
                 return tex;
             }

@@ -9,7 +9,7 @@ Shader "CustomRP/Map/MapStandard" {
         _Standard_To_Ramp ("Standard_To_Ramp", Range(0, 1)) = 0.025
         [Toggle(_S_KEY_TOON_SHADOW)] _S_Key_ToonShadow ("ApplyToonShadow", Float) = 0
         _ToonShadowRate ("ToonShadowRate", Range(0, 1)) = 0.5
-        _EmissionMap ("Emission Map", 2D) = "black" { }
+        _EmissionMap ("Emission Map", 2D) = "white" { }
         _EmissionColor ("Emission Color", Color) = (0,0,0,1)
         _Cutoff ("Alpha Cutoff", Range(0, 1)) = 0.5
         [Toggle(_S_KEY_DETAIL)] _S_Key_Detail ("Detail", Float) = 0
@@ -46,6 +46,23 @@ Shader "CustomRP/Map/MapStandard" {
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+
+        TEXTURE2D(_MapProjectionTex);   SAMPLER(sampler_MapProjectionTex);
+        float4 _MapProjectionOffset;
+        float4 _MapProjectionSpeed;
+        float _MapProjectionScale;
+        float _MapProjectionAlpha;
+
+        float3 ApplyMapProjection(float3 color, float3 positionWS)
+        {
+            [branch] if (_MapProjectionAlpha > 0.0)
+            {
+                float2 uv = (positionWS.xz - _MapProjectionOffset.xy) / _MapProjectionScale + frac(_Time.x * _MapProjectionSpeed.xy);
+                float4 p = SAMPLE_TEXTURE2D(_MapProjectionTex, sampler_MapProjectionTex, uv);
+                color = lerp(color, p.rgb, p.a * _MapProjectionAlpha);
+            }
+            return color;
+        }
 
         TEXTURE2D(_BaseMap);            SAMPLER(sampler_BaseMap);
         TEXTURE2D(_BumpMap);            SAMPLER(sampler_BumpMap);
@@ -172,6 +189,13 @@ Shader "CustomRP/Map/MapStandard" {
 
             Light mainLight = GetMainLight(i.shadowCoord);
             float mapShadow = mainLight.shadowAttenuation;
+            #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+                float shadowFade = GetShadowFade(i.positionWS);
+                #if defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+                    if (i.shadowCoord.w > 3.5) shadowFade = 1.0;
+                #endif
+                mapShadow = lerp(mapShadow, 1.0, shadowFade);
+            #endif
             #if defined(SHADOWS_SHADOWMASK) && defined(LIGHTMAP_ON)
                 mapShadow = min(mapShadow, 1.0 + dot(SAMPLE_TEXTURE2D(unity_ShadowMask, samplerunity_Lightmap, i.lightmapUV) - 1.0, _MainLightOcclusionProbes));
             #endif
@@ -196,8 +220,8 @@ Shader "CustomRP/Map/MapStandard" {
             {
                 float2 aoUV = i.positionCS.xy / _ScaledScreenParams.xy;
                 float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, aoUV, 0).r;
-                float3 lit = lerp(ao.xxx, float3(1, 1, 1), saturate(albedo * __DecalOcclusionParams.x));
-                decalAO = lerp(float3(1, 1, 1), lit, __DecalOcclusionParams.y);
+                float3 lit = lerp(ao.xxx, float3(1, 1, 1), albedo * __DecalOcclusionParams.x);
+                decalAO = lerp(float3(1, 1, 1), lit, __DecalOcclusionParams.y * _DrawObjectPassData.w);
             }
             float metallic = multiMap.g;
             float roughness = multiMap.r;
@@ -215,7 +239,10 @@ Shader "CustomRP/Map/MapStandard" {
             #endif
 
 
-            float3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
+            float3 emission = float3(0, 0, 0);
+            #if defined(_EMISSION)
+                emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, i.uv).rgb * _EmissionColor.rgb;
+            #endif
 
 
             float3 bakedGI;
@@ -231,9 +258,6 @@ Shader "CustomRP/Map/MapStandard" {
             #else
                 bakedGI = SAMPLE_GI(i.lightmapUV, i.vertexSH, N);
             #endif
-            #if !defined(LIGHTMAP_ON)
-                bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
-            #endif
 
 
             float  omr = 0.96 * (1.0 - metallic);
@@ -248,7 +272,7 @@ Shader "CustomRP/Map/MapStandard" {
                 float3 probeColor = DecodeHDREnvironment(probeRaw, unity_SpecCube0_HDR);
                 float grazing     = saturate(1.0 - roughness + 1.0 - omr);
                 float fres        = pow(1.0 - NdotV, 4.0);
-                specular = probeColor * (1.0 / (rough * rough + 1.0)) * lerp(F0, grazing.xxx, fres) * occlusion;
+                specular = probeColor * (1.0 / (rough * rough + 1.0)) * lerp(F0, grazing.xxx, fres) * occlusion * decalAO;
                 float3 H = SafeNormalize(L + V);
                 float NoH = saturate(dot(N, H));
                 float LoH = saturate(dot(L, H));
@@ -288,6 +312,8 @@ Shader "CustomRP/Map/MapStandard" {
             #if defined(_S_KEY_MUL_VERTEX_COLOR)
                 finalColor *= i.color.rgb;
             #endif
+
+            finalColor = ApplyMapProjection(finalColor, i.positionWS);
 
             #if !defined(_S_KEY_SKIP_FOG)
                 finalColor = MixFog(finalColor, i.fogFactor);

@@ -25,6 +25,33 @@ Shader "CustomRP/Chara/CharaBrow"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
+        #if defined(_CUSTOM_SHADOWS)
+            #ifndef PC_CHARA_LIGHT_INCLUDED
+                float4 _CharaLightColor;
+            #endif
+            TEXTURE2D_SHADOW(_CustomShadowmapTexture); SAMPLER_CMP(sampler_CustomShadowmapTexture);
+            float4x4 _CustomShadowLightWorldToShadow[1];
+            float4 _CustomShadowOffset0;
+            float4 _CustomShadowOffset1;
+            float4 _CustomShadowOffset2;
+            float4 _CustomShadowOffset3;
+            float4 _CustomShadowParams;
+
+            float CharaCustomShadow(float3 positionWS)
+            {
+                float3 c = mul(_CustomShadowLightWorldToShadow[0], float4(positionWS, 1.0)).xyz;
+                float s = 0.25 * (SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset0.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset1.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset2.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset3.xyz));
+                s = (c.z <= 0.0 || c.z >= 1.0) ? 1.0 : lerp(1.0, s, _CustomShadowParams.x);
+                float3 d = positionWS - _WorldSpaceCameraPos;
+                float fade = saturate(dot(d, d) * _MainLightShadowParams.z + _MainLightShadowParams.w);
+                s = lerp(s, 1.0, fade * fade);
+                return lerp(s, 1.0, _CharaLightColor.w);
+            }
+        #endif
+
         // 公共寄存器
         SAMPLER(sampler_LinearClamp);
         SAMPLER(sampler_LinearRepeat);
@@ -33,6 +60,8 @@ Shader "CustomRP/Chara/CharaBrow"
 
         TEXTURE2D(_BaseMap);
         uniform real _DitherAlphaValue;
+
+        float4 _CustomExposure;
 
         CBUFFER_START(UnityPerMaterial)
         uniform real4 _BaseColor;
@@ -47,6 +76,7 @@ Shader "CustomRP/Chara/CharaBrow"
         uniform real _RimLightBlend;
         uniform real _RimLightScale;
         uniform real _LightColorToWhite;
+        uniform real _LightShadowToWhite;
 
         uniform float _Key_Engage;
         uniform real4 _EngageEmissionColor;
@@ -82,6 +112,7 @@ Shader "CustomRP/Chara/CharaBrow"
             real3 normalDirWS : TEXCOORD1;
             real4 color       : TEXCOORD2;
             real4 uv          : TEXCOORD3;
+            float fogFactor   : TEXCOORD4;
         };
 
         VertexOutput vert(VertexInput i)
@@ -93,6 +124,7 @@ Shader "CustomRP/Chara/CharaBrow"
             o.color = i.color;
             o.uv.xy = i.uv0;
             o.uv.zw = i.uv1;
+            o.fogFactor = ComputeFogFactor(o.positionCS.z);
             return o;
         }
 
@@ -118,14 +150,21 @@ Shader "CustomRP/Chara/CharaBrow"
 
             // 最终混合
             real3 finalColor = baseMap.rgb * _BaseColor.rgb;
-            finalColor *= lerp(mainLight.color, real3(1, 1, 1), _LightColorToWhite);
+            real3 lightColor = lerp(mainLight.color, real3(1, 1, 1), _LightColorToWhite);
+            #if defined(_CUSTOM_SHADOWS)
+                float customShadow = CharaCustomShadow(positionWS);
+                lightColor *= lerp(customShadow, 1.0, _LightShadowToWhite);
+            #endif
+            finalColor *= lightColor;
 
             if (_Key_Engage > 0.5) finalColor += _EngageEmissionColor.rgb;
 
 
+            finalColor = lerp(MixFog(finalColor, i.fogFactor), finalColor, _DrawObjectPassData.z);
+
             real finalAlpha = 1;
             DitherClip(_DitherAlphaValue, positionPixel);
-            return real4(finalColor , finalAlpha);
+            return real4(finalColor * _CustomExposure.y, finalAlpha);
         }
 
         ENDHLSL
@@ -146,23 +185,12 @@ Shader "CustomRP/Chara/CharaBrow"
 
             HLSLPROGRAM
 
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _CUSTOM_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
             #pragma multi_compile _ _SHADOWS_SOFT
 
-            #pragma vertex vert
-            #pragma fragment frag
-
-            ENDHLSL
-        }
-
-        pass
-        {
-            Name "ShadowCaster"
-            Tags {"LightMode"="ShadowCaster"}
-            //"LIGHTMODE" = "SHADOWCASTER"
-
-            HLSLPROGRAM
             #pragma vertex vert
             #pragma fragment frag
 

@@ -21,42 +21,63 @@ Shader "CustomRP/Chara/CharaTrans" {
     }
     SubShader
     {
-        Tags {"RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "IgnoreProjector"="True"}
+        Tags {"RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "IgnoreProjector"="True" "Queue"="AlphaTest+40"}
+        LOD 300
 
         HLSLINCLUDE
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
 
-        // 公共寄存器
-        SAMPLER(sampler_LinearClamp);
-        SAMPLER(sampler_LinearRepeat);
-        SAMPLER(sampler_PointClamp);
-        SAMPLER(sampler_PointRepeat);
+        #if defined(_CUSTOM_SHADOWS)
+            #ifndef PC_CHARA_LIGHT_INCLUDED
+                float4 _CharaLightColor;
+            #endif
+            TEXTURE2D_SHADOW(_CustomShadowmapTexture); SAMPLER_CMP(sampler_CustomShadowmapTexture);
+            float4x4 _CustomShadowLightWorldToShadow[1];
+            float4 _CustomShadowOffset0;
+            float4 _CustomShadowOffset1;
+            float4 _CustomShadowOffset2;
+            float4 _CustomShadowOffset3;
+            float4 _CustomShadowParams;
 
-        TEXTURE2D(_BaseMap);
-        TEXTURE2D(_BumpMap);
-        TEXTURE2D(_MultiMap);
-        TEXTURE2D(_ToonRamp);
-        TEXTURE2D(_ToonRampMetal);
+            float CharaCustomShadow(float3 positionWS)
+            {
+                float3 c = mul(_CustomShadowLightWorldToShadow[0], float4(positionWS, 1.0)).xyz;
+                float s = 0.25 * (SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset0.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset1.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset2.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset3.xyz));
+                s = (c.z <= 0.0 || c.z >= 1.0) ? 1.0 : lerp(1.0, s, _CustomShadowParams.x);
+                float3 d = positionWS - _WorldSpaceCameraPos;
+                float fade = saturate(dot(d, d) * _MainLightShadowParams.z + _MainLightShadowParams.w);
+                s = lerp(s, 1.0, fade * fade);
+                return lerp(s, 1.0, _CharaLightColor.w);
+            }
+        #endif
+
+        SAMPLER(sampler_LinearClamp);
+
+        TEXTURE2D(_BaseMap);    SAMPLER(sampler_BaseMap);
+        TEXTURE2D(_BumpMap);    SAMPLER(sampler_BumpMap);
+        TEXTURE2D(_MultiMap);   SAMPLER(sampler_MultiMap);
         uniform real _DitherAlphaValue;
+        float4 _CustomExposure;
 
         CBUFFER_START(UnityPerMaterial)
-        uniform real4 _BaseColor;
         uniform float4 _BaseMap_ST;
-        uniform real4 _ToonShadowColor;
-        uniform real _BumpScale;
-        uniform real _OcclusionIntensity;
+        uniform real4 _BaseColor;
+        uniform real4 _RimLightColorLight;
+        uniform real4 _RimLightColorShadow;
         uniform real4 _OutlineColor;
+        uniform real _BumpScale;
+        uniform real _LitDiffuse_To_Simple;
+        uniform real _RimLightBlend;
+        uniform real _RimLightScale;
         uniform real _OutlineScale;
         uniform real _OutlineGameScale;
         uniform real _OutlineOriginalColorRate;
         uniform real _OutlineTexMipLevel;
-
-        uniform real4 _RimLightColorLight;
-        uniform real4 _RimLightColorShadow;
-        uniform real _RimLightBlend;
-        uniform real _RimLightScale;
         CBUFFER_END
 
         real DitherClip(real ditherAlpha, real2 positionPixel)
@@ -75,99 +96,121 @@ Shader "CustomRP/Chara/CharaTrans" {
 
         struct VertexInput
         {
-            real3 positionOS  : POSITION;
-            real3 normalDirOS : NORMAL;
-            real4 tangentDirOS : TANGENT;
-            real4 color       : COLOR;
-            real2 uv0         : TEXCOORD0;
+            float3 positionOS   : POSITION;
+            float3 normalDirOS  : NORMAL;
+            float4 tangentDirOS : TANGENT;
+            real4 color         : COLOR;
+            float2 uv0          : TEXCOORD0;
         };
 
         struct VertexOutput
         {
-            real4 positionCS  : SV_POSITION;
-            real3 positionWS  : TEXCOORD0;
-            real3 normalDirWS : TEXCOORD1;
-            real4 color       : TEXCOORD2;
-            real2 uv          : TEXCOORD3;
-            real3 tangentDirWS   : TEXCOORD4;
-            real3 bitangentDirWS : TEXCOORD5;
+            float4 positionCS : SV_POSITION;
+            float2 uv         : TEXCOORD0;
+            float3 positionWS : TEXCOORD1;
+            float4 normalWS    : TEXCOORD2;
+            float4 tangentWS   : TEXCOORD3;
+            float4 bitangentWS : TEXCOORD4;
+            float  fogFactor   : TEXCOORD5;
+        };
+
+        struct OutlineOutput
+        {
+            float4 positionCS : SV_POSITION;
+            float2 uv         : TEXCOORD0;
         };
 
         VertexOutput vert(VertexInput i)
         {
             VertexOutput o = (VertexOutput)0;
-            o.positionCS = TransformObjectToHClip(i.positionOS);
-            o.positionWS = TransformObjectToWorld(i.positionOS);
-            o.normalDirWS = TransformObjectToWorldNormal(i.normalDirOS);
-            o.tangentDirWS = TransformObjectToWorldDir(i.tangentDirOS.xyz);
-            o.bitangentDirWS = cross(o.normalDirWS, o.tangentDirWS) * i.tangentDirOS.w * unity_WorldTransformParams.w;
-            o.color = i.color;
-            o.uv = i.uv0;
+            float3 positionWS = TransformObjectToWorld(i.positionOS);
+            o.positionCS = TransformWorldToHClip(positionWS);
+            o.positionWS = positionWS;
+            o.uv = i.uv0 * _BaseMap_ST.xy + _BaseMap_ST.zw;
+            float3 viewWS = _WorldSpaceCameraPos - positionWS;
+            float3 normalWS = TransformObjectToWorldNormal(i.normalDirOS);
+            float3 tangentWS = TransformObjectToWorldDir(i.tangentDirOS.xyz);
+            float3 bitangentWS = cross(normalWS, tangentWS) * (i.tangentDirOS.w * GetOddNegativeScale());
+            o.normalWS = float4(normalWS, viewWS.x);
+            o.tangentWS = float4(tangentWS, viewWS.y);
+            o.bitangentWS = float4(bitangentWS, viewWS.z);
+            o.fogFactor = ComputeFogFactor(o.positionCS.z);
             return o;
         }
 
-        real4 frag(VertexOutput i):SV_TARGET
+        real4 frag(VertexOutput i) : SV_TARGET
         {
-            // 坐标准备
-            real3 positionWS = i.positionWS;
-            real2 positionPixel = i.positionCS.xy;
-            
-            // 向量准备
-            real3x3 TBN = transpose(real3x3(normalize(i.tangentDirWS), SafeNormalize(i.bitangentDirWS), normalize(i.normalDirWS)));
-            real3 normalDirTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_LinearClamp, i.uv).gbar, _BumpScale);
-            real3 normalDirWS = normalize(mul(TBN, normalDirTS));
-            real3 normalDirVS = TransformWorldToViewDir(normalDirWS, true);
-            real3 viewDirWS = GetWorldSpaceNormalizeViewDir(positionWS);
-            Light mainLight = GetCharaLight();
-            real3 lightDirWS = normalize(mainLight.direction);
-            real3 halfDirWS = normalize(viewDirWS + lightDirWS);
+            #if defined(_KEY_DITHER_ALPHA)
+                DitherClip(_DitherAlphaValue, i.positionCS.xy);
+            #endif
 
-            // 向量计算
-            real NL01 = dot(normalDirWS, lightDirWS) * 0.5+ 0.5;
-            real NV01 = max(0.0, dot(normalDirWS, viewDirWS));
-            real NH01 = max(0.0, dot(normalDirWS, halfDirWS));
+            float4 baseMap  = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, i.uv);
+            float4 bumpRaw  = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, i.uv);
+            float4 multiMap = SAMPLE_TEXTURE2D(_MultiMap, sampler_MultiMap, i.uv);
 
-            // 贴图采样
-            real4 baseMap = SAMPLE_TEXTURE2D(_BaseMap, sampler_LinearClamp, i.uv);
-            real4 multiMap = SAMPLE_TEXTURE2D_LOD(_MultiMap, sampler_LinearClamp, real2(i.uv.x, 1-i.uv.y), 0); // 这里是因为原图没翻过来，所以shader里手动翻了一下
+            float nx = 2.0 * bumpRaw.r * bumpRaw.a - 1.0;
+            float ny = 2.0 * bumpRaw.g - 1.0;
+            float nz = sqrt(max(0.0, 1.0 - min(nx * nx + ny * ny, 1.0)));
+            float3 T = normalize(i.tangentWS.xyz);
+            float3 B = i.bitangentWS.xyz * rsqrt(max(dot(i.bitangentWS.xyz, i.bitangentWS.xyz), FLT_MIN));
+            float3 N = T * (nx * _BumpScale) + B * (ny * _BumpScale) + normalize(i.normalWS.xyz) * nz;
+            float3 viewWS = float3(i.normalWS.w, i.tangentWS.w, i.bitangentWS.w);
+            float3 V = viewWS * rsqrt(max(dot(viewWS, viewWS), FLT_MIN));
 
-            // 通道分离
-            real roughness = multiMap.r;
-            real metallic = multiMap.g;
-            real occlusion = lerp(1, multiMap.b, _OcclusionIntensity);
-            real faceMask = multiMap.a;
+            Light charaLight = GetCharaLight();
+            float3 L = charaLight.direction;
+            float3 lightColor = charaLight.color;
+            float NdotL = dot(N, L);
+            float NdotLsat = saturate(NdotL);
+            float NdotV = saturate(dot(N, V));
+            float3 H = SafeNormalize(V + L);
+            float NdotH = saturate(dot(N, H));
+            float LdotH = saturate(dot(H, L));
 
-            // 采样ToonRamp
-            real2 toonRampUV = real2(NL01 * occlusion, 0.5); 
-            real4 toonRamp = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_LinearClamp, toonRampUV, 0);
-            toonRamp *= _ToonShadowColor;
+            float perceptualRoughness = multiMap.r;
+            float metallic = multiMap.g;
+            float roughness = max(perceptualRoughness * perceptualRoughness, 0.0078125);
+            float roughness2 = roughness * roughness;
 
-            // 采样ToonMetalRamp
-            real2 toonMetalRampUV = real2(pow(NH01, 1-roughness), saturate(roughness*1.2)); // uv.y是自己试出来的，无特殊意义
-            real4 toonMetalRamp = SAMPLE_TEXTURE2D_LOD(_ToonRampMetal, sampler_LinearClamp, toonMetalRampUV, 0);
-            // toonMetalRamp *= NL01;
+            float3 albedo = baseMap.rgb * _BaseColor.rgb;
+            float oneMinusReflectivity = 0.96 - metallic * 0.96;
+            float3 diffuseColor = albedo * oneMinusReflectivity;
+            float3 specColor = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+            float grazing = saturate(2.0 - perceptualRoughness - oneMinusReflectivity);
 
-            real3 finalRamp = lerp(toonRamp.rgb, toonMetalRamp.rgb, metallic);
+            float3 R = reflect(-V, N);
+            float mip = perceptualRoughness * (1.7 - 0.7 * perceptualRoughness) * 6.0;
+            float3 env = DecodeHDREnvironment(SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, R, mip), unity_SpecCube0_HDR);
 
-            // 边缘光
-            real rimLightScale = smoothstep((1-_RimLightBlend), 1.0, 1-NV01) * _RimLightScale;
-            real3 rimLight = lerp(_RimLightColorShadow.rgb, _RimLightColorLight.rgb, NL01*occlusion) * rimLightScale; // * i.color.r; //最后的强度再乘顶点色描边强度
+            float3 diffuse = diffuseColor * (SampleSH(N) + NdotLsat * lightColor);
+            diffuse = lerp(diffuse, albedo * lightColor, _LitDiffuse_To_Simple);
 
-            // 最终混合
-            real3 finalColor = rimLight + finalRamp * baseMap.rgb * _BaseColor.rgb;
-            finalColor = lerp(finalColor, finalColor * (mainLight.color), 0.4);  // 受灯光影响因子，考虑到融合物理光照，将平行光颜色归一化，但是整体颜色会变暗
+            float d = NdotH * NdotH * (roughness2 - 1.0) + 1.00001;
+            float specTerm = roughness2 / (d * d * max(0.1, LdotH * LdotH) * (roughness * 4.0 + 2.0)) - 6.1e-5;
+            specTerm = clamp(specTerm, 0.0, 100.0);
+            float fresnel = Pow4(1.0 - NdotV);
+            float3 envSpecular = env * (1.0 / (roughness2 + 1.0)) * lerp(specColor, grazing.xxx, fresnel);
 
-            // finalColor = multiMap.r;
-            // finalColor = i.color.r;
+            float3 color = diffuse + envSpecular + specColor * specTerm * NdotLsat * lightColor;
 
-            real finalAlpha = 1;
-            DitherClip(_DitherAlphaValue, positionPixel);
-            return real4(finalColor, finalAlpha);
+            float edge = saturate((_RimLightBlend - NdotV) / _RimLightBlend);
+            float3 rimColor = NdotL >= 0.0 ? _RimLightColorLight.rgb : _RimLightColorShadow.rgb;
+            color += rimColor * (edge * edge * (3.0 - 2.0 * edge)) * _RimLightScale;
+
+            #if defined(_CUSTOM_SHADOWS)
+                float customShadow = CharaCustomShadow(i.positionWS);
+                color *= customShadow;
+            #endif
+
+            color *= multiMap.b;
+            color = lerp(MixFog(color, i.fogFactor), color, _DrawObjectPassData.z);
+            color *= _CustomExposure.y;
+            return real4(color, baseMap.a * _BaseColor.a);
         }
 
-        VertexOutput vertOutline(VertexInput i)
+        OutlineOutput vertOutline(VertexInput i)
         {
-            VertexOutput o = (VertexOutput)0;
+            OutlineOutput o = (OutlineOutput)0;
             float distToCam = length(TransformObjectToWorld(i.positionOS) - _WorldSpaceCameraPos);
             float distFactor = max(min(distToCam * unity_CameraInvProjection._m11, 1.16577) / ((1.5 - 0.6499 * _DrawObjectPassData.z) * 0.46631), 1.0);
             real3 outline = i.normalDirOS * 0.001 * _OutlineScale * _OutlineGameScale * distFactor * i.color.r;  // 放大100倍的模型缩放因子为0.00001，默认为0.001
@@ -176,10 +219,10 @@ Shader "CustomRP/Chara/CharaTrans" {
             return o;
         }
 
-        real4 fragOutline(VertexOutput i): SV_TARGET
+        real4 fragOutline(OutlineOutput i): SV_TARGET
         {
             #if defined(_KEY_ENGAGE)
-                return real4(0.223022, 0.223022, 1.0, _OutlineColor.a);
+                return real4(real3(0.223022, 0.223022, 1.0) * _CustomExposure.y, _OutlineColor.a);
             #endif
 
             real4 output;
@@ -210,9 +253,9 @@ Shader "CustomRP/Chara/CharaTrans" {
             float temp_20 = temp_17 * _OutlineColor.g;
             float temp_18 = temp_15 * _OutlineColor.b;
 
-            float temp_22 = temp_19 * 1.0;
-            float temp_23 = temp_20 * 1.0;
-            float temp_21 = temp_18 * 1.0;
+            float temp_22 = temp_19 * _CustomExposure.y;
+            float temp_23 = temp_20 * _CustomExposure.y;
+            float temp_21 = temp_18 * _CustomExposure.y;
     
             output.x = temp_22;
             output.y = temp_23;
@@ -227,19 +270,18 @@ Shader "CustomRP/Chara/CharaTrans" {
         {
             Name "Forward"
             Tags {"LightMode"="UniversalForward"}
-            //"LIGHTMODE" = "CharaForward"
 
-            Cull Off
+            Blend SrcAlpha OneMinusSrcAlpha
+            ZWrite On
+            ZTest LEqual
+            Cull [_Cull]
 
             HLSLPROGRAM
-
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
-            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
-            #pragma multi_compile _ _SHADOWS_SOFT
-
+            #pragma multi_compile_fog
+            #pragma multi_compile _ _CUSTOM_SHADOWS
+            #pragma shader_feature _ _KEY_DITHER_ALPHA
             #pragma vertex vert
             #pragma fragment frag
-
             ENDHLSL
         }
         pass
@@ -253,32 +295,6 @@ Shader "CustomRP/Chara/CharaTrans" {
             #pragma shader_feature _ _KEY_ENGAGE
             #pragma vertex vertOutline
             #pragma fragment fragOutline
-
-            ENDHLSL
-        }
-
-        pass
-        {
-            Name "ShadowCaster"
-            Tags {"LightMode"="ShadowCaster"}
-            //"LIGHTMODE" = "SHADOWCASTER"
-
-            HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-
-            ENDHLSL
-        }
-
-        pass
-        {
-            Name "DepthOnly"
-            Tags {"LightMode"="DepthOnly"}
-            //"LIGHTMODE" = "CharaDepth"
-
-            HLSLPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
 
             ENDHLSL
         }

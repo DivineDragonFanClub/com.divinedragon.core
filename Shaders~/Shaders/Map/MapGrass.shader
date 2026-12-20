@@ -50,6 +50,23 @@ Shader "CustomRP/Map/MapGrass" {
 			#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 			#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
+			TEXTURE2D(_MapProjectionTex);   SAMPLER(sampler_MapProjectionTex);
+			float4 _MapProjectionOffset;
+			float4 _MapProjectionSpeed;
+			float _MapProjectionScale;
+			float _MapProjectionAlpha;
+
+			float3 ApplyMapProjection(float3 color, float3 positionWS)
+			{
+				[branch] if (_MapProjectionAlpha > 0.0)
+				{
+					float2 uv = (positionWS.xz - _MapProjectionOffset.xy) / _MapProjectionScale + frac(_Time.x * _MapProjectionSpeed.xy);
+					float4 p = SAMPLE_TEXTURE2D(_MapProjectionTex, sampler_MapProjectionTex, uv);
+					color = lerp(color, p.rgb, p.a * _MapProjectionAlpha);
+				}
+				return color;
+			}
+
 			float4 _GrassTintColor;
 			float4 _BaseColor;
 			float _GrassBrightness;
@@ -108,6 +125,7 @@ Shader "CustomRP/Map/MapGrass" {
 				light = max(light, _LightingMin.xxx);
 
 				float3 col = c.rgb * _GrassTintColor.rgb * _BaseColor.rgb * _GrassBrightness * light;
+				col = ApplyMapProjection(col, i.posWS);
 				col = MixFog(col, i.fogFactor);
 				return float4(col, 1);
 			}

@@ -193,6 +193,17 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 
 			float4 _CameraDepthTexture_TexelSize;
 
+			#if defined(TEX0_OP_GRAB)
+				TEXTURE2D(_CameraOpaqueTexture);
+				SAMPLER(sampler_CameraOpaqueTexture);
+				float4 _CameraOpaqueTexture_TexelSize;
+			#endif
+
+			#if defined(APPLY_SUN_OCCLUSION)
+				TEXTURE2D(_CustomLightOcclusion);
+				SAMPLER(sampler_CustomLightOcclusion);
+			#endif
+
 			struct Attributes
             {
                 float4 vertex : POSITION;
@@ -209,31 +220,106 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				float3 normal : NORMAL;
 				half4 color: COLOR;
 				float4 texcoord0 : TEXCOORD0;
-				float4 texcoord1: TEXCOORD1;
-				float4 tangent: TANGENT;
+				float4 uv01 : TEXCOORD1;
+				float4 uv2 : TEXCOORD4;
+				float3 bumpDir : TEXCOORD5;
 				float4 extra : TEXCOORD2;
 				float3 viewDir : TEXCOORD3;
+				#if defined(TEX0_OP_GRAB)
+					float4 grabPos : TEXCOORD6;
+				#endif
             };
 
 		ENDHLSL
 
         Pass
         {
-			Tags { "LightMode" = "UniversalForward" }
+			Tags { "LightMode" = "EffectForward" }
 			HLSLPROGRAM
 
 			#pragma vertex vert
             #pragma fragment frag
 
+			bool4 RollFlips(float4 flip, float4 dice)
+			{
+				return (flip - 0.5) * 1.002 + 0.5 > dice;
+			}
+
+			float2 FlipUV(float2 uv, bool4 f)
+			{
+				if (f.x) uv.x = 1.0 - uv.x;
+				if (f.y) uv.y = 1.0 - uv.y;
+				if (f.z) uv = float2(-uv.y, uv.x);
+				if (f.w) uv = float2(uv.y, -uv.x);
+				return uv;
+			}
+
+			float ScrollTime(float4 uvScroll, float age)
+			{
+				float len = uvScroll.w - uvScroll.z;
+				return abs(len) > 1e-5 ? saturate((age - uvScroll.z) / len) : step(uvScroll.z, age);
+			}
+
+			float2 PlainUV(float2 uv, float4 st, float4 uvScroll, float age, float4 flip, float4 dice)
+			{
+				uv = uv * st.xy + st.zw + uvScroll.xy * ScrollTime(uvScroll, age);
+				return FlipUV(uv, RollFlips(flip, dice));
+			}
+
+			float2 CellUV(float2 uv, float4 grid, float pick, float4 flip, float4 dice)
+			{
+				float cols = max(grid.x, 1.0);
+				float rows = max(grid.y, 1.0);
+				float frame = floor(grid.z + (1.0 + grid.w - grid.z) * pick);
+				float row = floor(frame / cols + 1e-4);
+				float col = frame - row * cols;
+
+				uv = FlipUV(uv, RollFlips(flip, dice));
+				if (flip.z >= dice.z) col = col + 1.0 < cols ? col + 1.0 : 0.0;
+				if (flip.w >= dice.w) row = floor((cols * rows + frame - rows) / cols + 1e-4);
+				return (uv + float2(col, rows - 1.0 - row)) / float2(cols, rows);
+			}
+
 			Varyings vert(Attributes IN)
             {
                 Varyings OUT;
                 OUT.vertex = TransformObjectToHClip(IN.vertex.xyz);
+				#if defined(TEX0_OP_GRAB)
+					OUT.grabPos = float4(ComputeScreenPos(OUT.vertex).xy, OUT.vertex.zw);
+				#endif
 				OUT.normal = TransformObjectToWorldNormal(IN.normal);
 				OUT.color = IN.color * _GameColor * _EnvColor;
+				OUT.color.a = IN.color.a * _GameColor.a * pow(max(_EnvColor.a, 0.0), 2.2);
                 OUT.texcoord0 = float4 (IN.texcoord0.xy, IN.texcoord0.z + _MiscValue.w, IN.texcoord0.w);
-				OUT.texcoord1 = IN.texcoord1;
-				OUT.tangent = IN.tangent;
+
+				float2 uv = IN.texcoord0.xy;
+				float age = OUT.texcoord0.z;
+				float4 dice = IN.texcoord1;
+				#if defined(TEX0_UV_GRID)
+					OUT.uv01.xy = CellUV(uv, _UVGrid0, dice.x, _UVFlip0, dice);
+				#elif defined(TEX0_UV_FLIPBOOK)
+					OUT.uv01.xy = CellUV(uv, _UVGrid0, ScrollTime(_UVScroll0, age) * _UVFlipbook0.x, _UVFlip0, dice);
+				#else
+					OUT.uv01.xy = PlainUV(uv, _Texture0_ST, _UVScroll0, age, _UVFlip0, dice);
+				#endif
+				#if defined(TEX1_UV_GRID)
+					OUT.uv01.zw = CellUV(uv, _UVGrid1, dice.x, _UVFlip1, dice);
+				#else
+					OUT.uv01.zw = PlainUV(uv, _Texture1_ST, _UVScroll1, age, _UVFlip1, dice);
+				#endif
+				#if defined(TEX2_UV_GRID)
+					OUT.uv2 = float4(CellUV(uv, _UVGrid2, dice.x, _UVFlip2, dice), 0, 0);
+				#else
+					OUT.uv2 = float4(PlainUV(uv, _Texture2_ST, _UVScroll2, age, _UVFlip2, dice), 0, 0);
+				#endif
+
+				OUT.bumpDir = float3(0, 0, 1);
+				#if defined(TEX1_OP_BUMPOFFSET)
+					float3 toCam = TransformWorldToObject(GetCameraPositionWS()) - IN.vertex.xyz;
+					float3 bitangent = cross(IN.normal, IN.tangent.xyz) * IN.tangent.w;
+					OUT.bumpDir = float3(dot(toCam, IN.tangent.xyz), dot(toCam, bitangent), dot(toCam, IN.normal));
+					OUT.bumpDir.xy = FlipUV(OUT.bumpDir.xy, RollFlips(_UVFlip0, dice));
+				#endif
 				OUT.extra = float4(OUT.vertex.w, 0, 0, 0);
 				OUT.viewDir = GetWorldSpaceViewDir(TransformObjectToWorld(IN.vertex.xyz));
 				#if defined(USE_ALPHACRUNCH)
@@ -247,41 +333,16 @@ Shader "CustomRP/Particles/ParticlesStandard" {
             }
 
 
-            float2 GridUV(float2 uv, float4 grid, float age)
-            {
-                float cols = max(grid.x, 1.0);
-                float rows = max(grid.y, 1.0);
-                float count = max(grid.w - grid.z + 1.0, 1.0);
-                float frame = grid.z + min(floor(saturate(age) * count), count - 1.0);
-                frame = min(frame, cols * rows - 1.0);
-                float col = fmod(frame, cols);
-                float row = floor(frame / cols);
-                return (uv + float2(col, rows - 1.0 - row)) / float2(cols, rows);
-            }
-
             float4 SampleStage(
                 Texture2D tex, SamplerState samp,
-                float4 stST,
-                float2 baseUV, float age, float4 uvFlip, float4 uvClamp, float4 uvScroll,
-                bool useGrid, float4 uvGrid,
+                float2 uv, float4 uvClamp,
                 float power,
                 bool lerpColor,
                 float4 whiteCol, float4 middleCol, float4 blackCol, float4 colorPoints)
             {
-                float2 uv = baseUV;
-                if (uvFlip.w > 0.0) uv = float2(baseUV.y, -baseUV.x);
-                if (useGrid) uv = GridUV(uv, uvGrid, age);
-                uv = uv * stST.xy + stST.zw;
-
-                float scrollDen = uvScroll.w - uvScroll.z;
-                float scrollK = abs(scrollDen) > 1e-5 ? saturate((age - uvScroll.z) / scrollDen) : step(uvScroll.z, age);
-                uv += uvScroll.xy * scrollK;
-
-                uv = lerp(uv, saturate(uv), uvClamp.xy);
-
                 float4 t = SAMPLE_TEXTURE2D(tex, samp, uv);
 
-                t = exp2(log2(max(t, 1e-6)) * power);
+                t = t > 0.0 ? exp2(log2(max(t, 1e-30)) * power) : 0.0;
 
                 if (lerpColor)
                 {
@@ -314,23 +375,46 @@ Shader "CustomRP/Particles/ParticlesStandard" {
                 }
             }
 
+            #if defined(TEX0_OP_GRAB)
+            float4 GrabScene(float2 uv, float4 grabPos)
+            {
+                float4 t = SAMPLE_TEXTURE2D(_Texture0, sampler_Texture0, uv);
+                float2 push = (float2(t.r * t.a, t.g) * 2.0 - 1.0) * _Power0.x * _CameraOpaqueTexture_TexelSize.xy;
+                #if !defined(SHADER_API_SWITCH)
+                    push *= _CameraOpaqueTexture_TexelSize.w / 486.0;
+                #endif
+                grabPos.xy += push * UNITY_Z_0_FAR_FROM_CLIPSPACE(grabPos.z) * 100.0;
+                return SAMPLE_TEXTURE2D(_CameraOpaqueTexture, sampler_CameraOpaqueTexture, grabPos.xy / grabPos.w);
+            }
+            #endif
+
             float4 frag(Varyings IN) : SV_Target
             {
                 float4 vertCol = IN.color;
 
+                float2 uv0 = lerp(IN.uv01.xy, saturate(IN.uv01.xy), _UVClamp0.xy);
+                float2 uv1 = lerp(IN.uv01.zw, saturate(IN.uv01.zw), _UVClamp1.xy);
+                float2 uv2 = lerp(IN.uv2.xy, saturate(IN.uv2.xy), _UVClamp2.xy);
+                #if defined(TEX0_OP_GRAB)
+                    uv0 = IN.uv01.xy;
+                #endif
+                #if defined(TEX1_OP_BUMPOFFSET)
+                    float2 push = SAMPLE_TEXTURE2D(_Texture1, sampler_Texture1, IN.uv01.zw).r * _Power1.x * IN.bumpDir.xy / IN.bumpDir.z;
+                    #if defined(TEX0_OP_GRAB)
+                        uv2 -= push;
+                    #else
+                        uv0 -= push;
+                        uv2 -= push * _MiscValue.z;
+                    #endif
+                #endif
 
                 #if TEX0_OP_NONE
                     float4 tex0 = float4(1, 1, 1, 1);
+                #elif defined(TEX0_OP_GRAB)
+                    float4 tex0 = GrabScene(uv0, IN.grabPos);
                 #else
                     float4 tex0 = SampleStage(
-                        _Texture0, sampler_Texture0, _Texture0_ST,
-                        IN.texcoord0.xy, IN.texcoord0.z, _UVFlip0, _UVClamp0, _UVScroll0,
-                        #if defined(TEX0_UV_GRID)
-                            true,
-                        #else
-                            false,
-                        #endif
-                        _UVGrid0,
+                        _Texture0, sampler_Texture0, uv0, _UVClamp0,
                         _Power0.x,
                         #if defined(TEX0_LERPCOLOR)
                             true,
@@ -345,14 +429,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
                     float4 tex1 = float4(1, 1, 1, 0);
                 #else
                     float4 tex1 = SampleStage(
-                        _Texture1, sampler_Texture1, _Texture1_ST,
-                        IN.texcoord0.xy, IN.texcoord0.z, _UVFlip1, _UVClamp1, _UVScroll1,
-                        #if defined(TEX1_UV_GRID)
-                            true,
-                        #else
-                            false,
-                        #endif
-                        _UVGrid1,
+                        _Texture1, sampler_Texture1, uv1, _UVClamp1,
                         _Power1.x,
                         #if defined(TEX1_LERPCOLOR)
                             true,
@@ -367,14 +444,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
                     float4 tex2 = float4(1, 1, 1, 0);
                 #else
                     float4 tex2 = SampleStage(
-                        _Texture2, sampler_Texture2, _Texture2_ST,
-                        IN.texcoord0.xy, IN.texcoord0.z, _UVFlip2, _UVClamp2, _UVScroll2,
-                        #if defined(TEX2_UV_GRID)
-                            true,
-                        #else
-                            false,
-                        #endif
-                        _UVGrid2,
+                        _Texture2, sampler_Texture2, uv2, _UVClamp2,
                         _Power2.x,
                         #if defined(TEX2_LERPCOLOR)
                             true,
@@ -393,26 +463,23 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 				#endif
 
 
-				#if TEX1_OP_ADD || TEX1_OP_SUB
+				#if TEX1_OP_ADD
 					tex = tex1 + tex;
+				#elif TEX1_OP_SUB
+					tex = tex - tex1;
 				#elif TEX1_OP_MUL && TEX0_OP_NONE
 					tex = tex1;
 				#elif TEX1_OP_MUL
 					tex = tex1 * tex;
 				#endif
 
-				#if TEX2_OP_ADD || TEX2_OP_SUB
+				#if TEX2_OP_ADD
 					tex = tex2 + tex;
+				#elif TEX2_OP_SUB
+					tex = tex - tex2;
 				#elif TEX2_OP_MUL
 
 					tex = tex2 * tex;
-				#endif
-
-				#if defined(APPLY_SUN_OCCLUSION)
-
-
-					Light _sunLight = GetMainLight();
-					tex.rgb *= _sunLight.shadowAttenuation;
 				#endif
 
 
@@ -438,13 +505,15 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 						float sceneEye = LinearEyeDepth(SampleSceneDepth(suv), _ZBufferParams);
 						fadeA *= saturate((sceneEye - IN.extra.x) * _EdgeFade_SoftPtcl.z);
 					}
-				#else
-					if (_EdgeFade_SoftPtcl.z < 0.99) fadeA *= 1.0 - smoothstep(_EdgeFade_SoftPtcl.y, max(_EdgeFade_SoftPtcl.z, _EdgeFade_SoftPtcl.y + 1e-4), length(IN.texcoord0.xy - 0.5));
 				#endif
 
 				tex.w *= fadeA;
+				tex.rgb *= lerp(1.0, fadeA, _MiscValue.y);
 				tex *= vertCol;
 				tex.w = saturate(tex.w);
+				#if defined(APPLY_SUN_OCCLUSION)
+					tex.w *= SAMPLE_TEXTURE2D(_CustomLightOcclusion, sampler_CustomLightOcclusion, float2(0.5, 0.5)).r;
+				#endif
 				return tex;
             }
 

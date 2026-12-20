@@ -13,7 +13,7 @@ Shader "CustomRP/Chara/CharaStandard"
         _ToonShadowColor ("Toon Shadow Color", Color) = (1, 1, 1, 1)
         _Makeup ("Makeup", Range(0, 1)) = 0
         _OcclusionIntensity ("Occlusion Intensity", Range(0, 1)) = 0.5
-        _EmissionMap ("Emission Map", 2D) = "black" { }
+        _EmissionMap ("Emission Map", 2D) = "white" { }
         _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
 
         _OutlineColor ("Outline Color", Color) = (0.294, 0.243, 0.243, 1)
@@ -79,6 +79,33 @@ Shader "CustomRP/Chara/CharaStandard"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
+        #if defined(_CUSTOM_SHADOWS)
+            #ifndef PC_CHARA_LIGHT_INCLUDED
+                float4 _CharaLightColor;
+            #endif
+            TEXTURE2D_SHADOW(_CustomShadowmapTexture); SAMPLER_CMP(sampler_CustomShadowmapTexture);
+            float4x4 _CustomShadowLightWorldToShadow[1];
+            float4 _CustomShadowOffset0;
+            float4 _CustomShadowOffset1;
+            float4 _CustomShadowOffset2;
+            float4 _CustomShadowOffset3;
+            float4 _CustomShadowParams;
+
+            float CharaCustomShadow(float3 positionWS)
+            {
+                float3 c = mul(_CustomShadowLightWorldToShadow[0], float4(positionWS, 1.0)).xyz;
+                float s = 0.25 * (SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset0.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset1.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset2.xyz)
+                                + SAMPLE_TEXTURE2D_SHADOW(_CustomShadowmapTexture, sampler_CustomShadowmapTexture, c + _CustomShadowOffset3.xyz));
+                s = (c.z <= 0.0 || c.z >= 1.0) ? 1.0 : lerp(1.0, s, _CustomShadowParams.x);
+                float3 d = positionWS - _WorldSpaceCameraPos;
+                float fade = saturate(dot(d, d) * _MainLightShadowParams.z + _MainLightShadowParams.w);
+                s = lerp(s, 1.0, fade * fade);
+                return lerp(s, 1.0, _CharaLightColor.w);
+            }
+        #endif
+
         TEXTURE2D(_BaseMap);            SAMPLER(sampler_BaseMap);
         TEXTURE2D(_BumpMap);            SAMPLER(sampler_BumpMap);
         TEXTURE2D(_MultiMap);           SAMPLER(sampler_MultiMap);
@@ -89,6 +116,8 @@ Shader "CustomRP/Chara/CharaStandard"
         TEXTURE2D(_MorphEmissionMap);   SAMPLER(sampler_MorphEmissionMap);
         TEXTURE2D(_ToonRamp_Morph);     SAMPLER(sampler_ToonRamp_Morph);
         TEXTURE2D(_ToonRampMetal_Morph); SAMPLER(sampler_ToonRampMetal_Morph);
+
+        float4 _CustomExposure;
 
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
@@ -187,6 +216,7 @@ Shader "CustomRP/Chara/CharaStandard"
             #pragma shader_feature _ _KEY_ENGAGE
             #pragma shader_feature _ _EMISSION
             #pragma multi_compile_fog
+            #pragma multi_compile _ _CUSTOM_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS_CASCADE
             #pragma multi_compile _ _SHADOWS_SOFT
@@ -368,6 +398,10 @@ Shader "CustomRP/Chara/CharaStandard"
 
 
                 float3 lightColor = lerp(mainLight.color, float3(1, 1, 1), _LightColorToWhite);
+                #if defined(_CUSTOM_SHADOWS)
+                    float customShadow = CharaCustomShadow(i.positionWS);
+                    lightColor *= lerp(customShadow, 1.0, _LightShadowToWhite);
+                #endif
                 float3 finalColor = albedo * finalRamp * lightColor + rim;
 
                 if (morphSkin)
@@ -383,8 +417,8 @@ Shader "CustomRP/Chara/CharaStandard"
                     DitherClip(_DitherAlphaValue, i.positionCS.xy);
                 #endif
 
-                finalColor = MixFog(finalColor, i.fogFactor);
-                return float4(finalColor, baseMap.a * _BaseColor.a);
+                finalColor = lerp(MixFog(finalColor, i.fogFactor), finalColor, _DrawObjectPassData.z);
+                return float4(finalColor * _CustomExposure.y, baseMap.a * _BaseColor.a);
             }
             ENDHLSL
         }
@@ -436,13 +470,13 @@ Shader "CustomRP/Chara/CharaStandard"
             {
 
 
-                if (_Key_Engage > 0.5) return float4(0.223022, 0.223022, 1.0, _OutlineColor.a);
+                if (_Key_Engage > 0.5) return float4(float3(0.223022, 0.223022, 1.0) * _CustomExposure.y, _OutlineColor.a);
 
                 float3 baseLowMip = SAMPLE_TEXTURE2D_LOD(_BaseMap, sampler_BaseMap, i.uv, _OutlineTexMipLevel).rgb;
                 float3 tinted = baseLowMip * _BaseColor.rgb
                               + _OutlineOriginalColorRate * (1.0 - baseLowMip * _BaseColor.rgb);
                 float3 outlineRGB = tinted * _OutlineColor.rgb;
-                return float4(outlineRGB, _OutlineColor.a);
+                return float4(outlineRGB * _CustomExposure.y, _OutlineColor.a);
             }
             ENDHLSL
         }

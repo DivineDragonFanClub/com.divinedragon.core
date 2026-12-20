@@ -1,5 +1,5 @@
-#ifndef CHARA_LIGHT_INCLUDED
-#define CHARA_LIGHT_INCLUDED
+#ifndef PC_CHARA_LIGHT_INCLUDED
+#define PC_CHARA_LIGHT_INCLUDED
 float4 _CharaLightPosition;
 float4 _CharaLightColor;
 Light GetCharaLight(float4 shadowCoord)
