@@ -65,6 +65,23 @@ Shader "CustomRP/Map/MapBakedTerrain" {
         TEXTURE2D(_DetailBumpMap);    SAMPLER(sampler_DetailBumpMap);
         TEXTURE2D(_DetailAlbedoMap);  SAMPLER(sampler_DetailAlbedoMap);
 
+        TEXTURE2D(_DecalOcclusionBuffer); SAMPLER(sampler_DecalOcclusionBuffer);
+        float4 _DecalOcclusionParams;
+
+        float3 DecalAO(float4 positionCS, float3 albedo)
+        {
+            float3 mask = float3(1, 1, 1);
+            if (_DecalOcclusionParams.y > 0.0)
+            {
+                float2 size;
+                _DecalOcclusionBuffer.GetDimensions(size.x, size.y);
+                float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, positionCS.xy / size, 0).r;
+                float3 lit = lerp(ao.xxx, float3(1, 1, 1), albedo * _DecalOcclusionParams.x);
+                mask = lerp(float3(1, 1, 1), lit, _DecalOcclusionParams.y * _DrawObjectPassData.w);
+            }
+            return mask;
+        }
+
         CBUFFER_START(UnityPerMaterial)
             float4 _BaseMap_ST;
             float4 _BumpMap_ST;
@@ -184,7 +201,8 @@ Shader "CustomRP/Map/MapBakedTerrain" {
             #endif
 
             float3 directLight = saturate(ndl) * mapShadow * mainLight.color;
-            float3 diffuse = (bakedGI + directLight) * (albedo * 0.959960938);
+            float3 decalAO = DecalAO(i.positionCS, albedo);
+            float3 diffuse = (bakedGI * decalAO + directLight) * (albedo * 0.959960938);
 
             float rampV = _DrawObjectPassData.y;
             float3 rampLit  = SAMPLE_TEXTURE2D_LOD(_ToonRamp, sampler_ToonRamp, float2(saturate(ndl * 0.5 + 0.5), rampV), 0).rgb;
@@ -195,7 +213,7 @@ Shader "CustomRP/Map/MapBakedTerrain" {
             #if !defined(_S_KEY_MAP_SKIP_SPECULAR)
                 float3 R = reflect(-V, N);
                 float3 env = DecodeHDREnvironment(SAMPLE_TEXTURECUBE_LOD(unity_SpecCube0, samplerunity_SpecCube0, R, 6.0), unity_SpecCube0_HDR);
-                finalColor += env * 0.5 * 0.0400085449;
+                finalColor += env * decalAO * 0.5 * 0.0400085449;
                 float LoH = saturate(dot(SafeNormalize(V + L), L));
                 finalColor += (0.166663334 / max(LoH * LoH, 0.0999755859) - 6.10351562e-05) * 0.0400085449 * directLight;
             #endif

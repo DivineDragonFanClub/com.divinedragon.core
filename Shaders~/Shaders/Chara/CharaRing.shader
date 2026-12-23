@@ -14,7 +14,7 @@ Shader "CustomRP/Chara/CharaRing"
         _Makeup ("Makeup", Range(0, 1)) = 0
         _OcclusionIntensity ("Occlusion Intensity", Range(0, 1)) = 0.5
         _EmissionMap ("Emission Map", 2D) = "black" { }
-        [HDR] _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
+        _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
 
         _OutlineColor ("Outline Color", Color) = (0.294, 0.243, 0.243, 1)
         _OutlineScale ("Outline Scale", Range(0, 10)) = 4
@@ -78,6 +78,9 @@ Shader "CustomRP/Chara/CharaRing"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+        #if defined(SHADER_API_MOBILE)
+            #define UnpackNormalScale(p, s) UnpackNormalmapRGorAG(p, s)
+        #endif
 
         TEXTURE2D(_BaseMap);            SAMPLER(sampler_BaseMap);
         TEXTURE2D(_BumpMap);            SAMPLER(sampler_BumpMap);

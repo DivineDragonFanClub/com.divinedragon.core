@@ -4,7 +4,7 @@ Shader "CustomRP/Chara/CharaBrow"
     {
         _BaseMap ("Texture", 2D) = "white" { }
 		_BaseColor ("BaseColor", Color) = (1,1,1,1)
-		_EmissionColor ("Emission Color", Color) = (0,0,0,1)
+		[HDR] _EmissionColor ("Emission Color", Color) = (0,0,0,1)
 		_ShadowColor ("ShadowColor", Color) = (1,1,1,1)
 		_ShadowAddColor ("Shadow Add Color", Color) = (0,0,0,1)
 		_LightColorToWhite ("Light Color To White", Range(0, 1)) = 0

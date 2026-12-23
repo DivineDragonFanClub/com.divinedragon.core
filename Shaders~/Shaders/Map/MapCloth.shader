@@ -45,6 +45,9 @@ Shader "CustomRP/Map/MapCloth" {
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+        #if defined(SHADER_API_MOBILE)
+            #define UnpackNormalScale(p, s) UnpackNormalmapRGorAG(p, s)
+        #endif
 
         TEXTURE2D(_MapProjectionTex);   SAMPLER(sampler_MapProjectionTex);
         float4 _MapProjectionOffset;

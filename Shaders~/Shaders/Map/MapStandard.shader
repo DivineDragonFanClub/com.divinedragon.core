@@ -72,7 +72,7 @@ Shader "CustomRP/Map/MapStandard" {
         TEXTURE2D(_DetailBumpMap);      SAMPLER(sampler_DetailBumpMap);
 
         TEXTURE2D(_DecalOcclusionBuffer); SAMPLER(sampler_DecalOcclusionBuffer);
-        float4 __DecalOcclusionParams;
+        float4 _DecalOcclusionParams;
 
 
         CBUFFER_START(UnityPerMaterial)
@@ -216,12 +216,14 @@ Shader "CustomRP/Map/MapStandard" {
             float3 albedo = baseMap.rgb * _BaseColor.rgb;
 
             float3 decalAO = float3(1, 1, 1);
-            if (__DecalOcclusionParams.y > 0.0)
+            if (_DecalOcclusionParams.y > 0.0)
             {
-                float2 aoUV = i.positionCS.xy / _ScaledScreenParams.xy;
+                float2 aoSize;
+                _DecalOcclusionBuffer.GetDimensions(aoSize.x, aoSize.y);
+                float2 aoUV = i.positionCS.xy / aoSize;
                 float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, aoUV, 0).r;
-                float3 lit = lerp(ao.xxx, float3(1, 1, 1), albedo * __DecalOcclusionParams.x);
-                decalAO = lerp(float3(1, 1, 1), lit, __DecalOcclusionParams.y * _DrawObjectPassData.w);
+                float3 lit = lerp(ao.xxx, float3(1, 1, 1), albedo * _DecalOcclusionParams.x);
+                decalAO = lerp(float3(1, 1, 1), lit, _DecalOcclusionParams.y * _DrawObjectPassData.w);
             }
             float metallic = multiMap.g;
             float roughness = multiMap.r;

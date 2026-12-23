@@ -83,7 +83,7 @@ Shader "CustomRP/Particles/ParticlesStandard" {
 		Tags { "Queue" = "Transparent" "RenderType" = "Transparent" "IgnoreProjector"="True" }
         LOD 100
 		BlendOp[_BlendOp]
-		Blend [_BlendSrc][_BlendDst]
+		Blend [_BlendSrc][_BlendDst], Zero OneMinusSrcAlpha
 		ColorMask [_ColorMask]
 		Cull [_CullMode]
 		ZTest [_ZTestMode]

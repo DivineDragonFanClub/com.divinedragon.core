@@ -56,6 +56,9 @@ Shader "CustomRP/Map/MapBlend" {
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+        #if defined(SHADER_API_MOBILE)
+            #define UnpackNormalScale(p, s) UnpackNormalmapRGorAG(p, s)
+        #endif
 
         TEXTURE2D(_MapProjectionTex);   SAMPLER(sampler_MapProjectionTex);
         float4 _MapProjectionOffset;
@@ -86,6 +89,23 @@ Shader "CustomRP/Map/MapBlend" {
         TEXTURE2D(_BakedAlbedoMap); SAMPLER(sampler_BakedAlbedoMap);
         TEXTURE2D(_EmissionMap);    SAMPLER(sampler_EmissionMap);
         TEXTURE2D(_ToonRamp);       SAMPLER(sampler_ToonRamp);
+
+        TEXTURE2D(_DecalOcclusionBuffer); SAMPLER(sampler_DecalOcclusionBuffer);
+        float4 _DecalOcclusionParams;
+
+        float3 DecalAO(float4 positionCS, float3 albedo)
+        {
+            float3 mask = float3(1, 1, 1);
+            if (_DecalOcclusionParams.y > 0.0)
+            {
+                float2 size;
+                _DecalOcclusionBuffer.GetDimensions(size.x, size.y);
+                float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, positionCS.xy / size, 0).r;
+                float3 lit = lerp(ao.xxx, float3(1, 1, 1), albedo * _DecalOcclusionParams.x);
+                mask = lerp(float3(1, 1, 1), lit, _DecalOcclusionParams.y * _DrawObjectPassData.w);
+            }
+            return mask;
+        }
 
         CBUFFER_START(UnityPerMaterial)
             float4 _AlbedoMap0_ST;
@@ -285,6 +305,8 @@ Shader "CustomRP/Map/MapBlend" {
                 bakedGI = max(bakedGI, float3(0.18, 0.18, 0.21));
             #endif
 
+
+            bakedGI *= DecalAO(i.positionCS, albedo);
 
             float3 directLight = toonRamp * mainLight.color * mapShadow;
             #if defined(LIGHTMAP_ON)

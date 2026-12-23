@@ -78,6 +78,9 @@ Shader "CustomRP/Chara/CharaStandard"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Assets/Share/CustomRP/Shaders/Chara/CharaLight.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+        #if defined(SHADER_API_MOBILE)
+            #define UnpackNormalScale(p, s) UnpackNormalmapRGorAG(p, s)
+        #endif
 
         #if defined(_CUSTOM_SHADOWS)
             #ifndef PC_CHARA_LIGHT_INCLUDED

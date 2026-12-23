@@ -49,8 +49,7 @@ Shader "CustomRP/Map/MapStandardRT" {
         TEXTURE2D(_DecalOcclusionBuffer); SAMPLER(sampler_DecalOcclusionBuffer);
         TEXTURE2D(_MapProjectionTex);     SAMPLER(sampler_MapProjectionTex);
 
-        float _PcAoValid;
-        float4 __DecalOcclusionParams;
+        float4 _DecalOcclusionParams;
         float2 _MapProjectionOffset;
         float2 _MapProjectionSpeed;
         float _MapProjectionScale;
@@ -169,11 +168,13 @@ Shader "CustomRP/Map/MapStandardRT" {
 
             float2 screenUV = i.screenPos.xy / i.screenPos.z * 0.5 + 0.5;
             float3 decalAO = float3(1, 1, 1);
-            if (_PcAoValid > 0.5)
+            if (_DecalOcclusionParams.y > 0.0)
             {
-                float2 aoUV = i.positionCS.xy / _ScaledScreenParams.xy;
+                float2 aoSize;
+                _DecalOcclusionBuffer.GetDimensions(aoSize.x, aoSize.y);
+                float2 aoUV = i.positionCS.xy / aoSize;
                 float ao = SAMPLE_TEXTURE2D_LOD(_DecalOcclusionBuffer, sampler_DecalOcclusionBuffer, aoUV, 0).r;
-                decalAO = 1.0 + __DecalOcclusionParams.y * _DrawObjectPassData.w * (lerp(ao.xxx, float3(1, 1, 1), albedo * __DecalOcclusionParams.x) - 1.0);
+                decalAO = 1.0 + _DecalOcclusionParams.y * _DrawObjectPassData.w * (lerp(ao.xxx, float3(1, 1, 1), albedo * _DecalOcclusionParams.x) - 1.0);
             }
 
             float  omr   = 0.96 * (1.0 - metallic);

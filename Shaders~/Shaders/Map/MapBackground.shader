@@ -20,6 +20,9 @@ Shader "CustomRP/Map/MapBackground" {
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+        #if defined(SHADER_API_MOBILE)
+            #define UnpackNormalScale(p, s) UnpackNormalmapRGorAG(p, s)
+        #endif
 
         TEXTURE2D(_BaseMap);   SAMPLER(sampler_BaseMap);
         TEXTURE2D(_BumpMap);   SAMPLER(sampler_BumpMap);
